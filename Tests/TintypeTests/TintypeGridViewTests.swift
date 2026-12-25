@@ -79,6 +79,53 @@
             #expect(selectionHistory.last == ["photo-0", "photo-1", "photo-2"])
         }
 
+        @Test("Edge auto-scroll during drag-select extends sweep downward and reverts upward")
+        func dragSelectEdgeAutoScroll() {
+            let view = TintypeGridView(
+                source: StubPhotoSource(count: 40),
+                frame: CGRect(x: 0, y: 0, width: 400, height: 250)
+            )
+            view.layoutIfNeeded()
+            #expect(view.scrollView.contentSize == CGSize(width: 400, height: 1000))
+            #expect(view.autoScrollVelocity(at: CGPoint(x: 200, y: 125)) == 0)
+            #expect(view.autoScrollVelocity(at: CGPoint(x: 200, y: 245)) > 0)
+            #expect(view.autoScrollVelocity(at: CGPoint(x: 200, y: 5)) < 0)
+
+            var selectionHistory: [Set<String>] = []
+            view.onSelectionChange = { selectionHistory.append($0) }
+            view.isMultiSelectEnabled = true
+
+            view.handleDragSelect(state: .began, at: CGPoint(x: 50, y: 50))
+            #expect(view.selectedIDs == ["photo-0"])
+
+            view.handleDragSelect(state: .changed, at: CGPoint(x: 350, y: 245))
+            #expect(view.selectedIDs == Set((0...11).map { "photo-\($0)" }))
+
+            view.stepAutoScroll(dt: 0.25)
+            let firstStepOffsetY = view.scrollView.contentOffset.y
+            #expect(firstStepOffsetY > 0)
+            #expect(view.selectedIDs == Set((0...15).map { "photo-\($0)" }))
+
+            view.stepAutoScroll(dt: 0.25)
+            let secondStepOffsetY = view.scrollView.contentOffset.y
+            #expect(secondStepOffsetY > firstStepOffsetY)
+            #expect(view.selectedIDs == Set((0...23).map { "photo-\($0)" }))
+
+            view.handleDragSelect(state: .changed, at: CGPoint(x: 350, y: 5))
+            #expect(view.selectedIDs == Set((0...15).map { "photo-\($0)" }))
+
+            view.stepAutoScroll(dt: 0.25)
+            #expect(view.scrollView.contentOffset.y < secondStepOffsetY)
+            #expect(view.selectedIDs == Set((0...7).map { "photo-\($0)" }))
+
+            view.stepAutoScroll(dt: 0.25)
+            #expect(view.scrollView.contentOffset.y == 0)
+            #expect(view.selectedIDs == Set((0...3).map { "photo-\($0)" }))
+            #expect(selectionHistory.last == view.selectedIDs)
+
+            view.handleDragSelect(state: .ended, at: CGPoint(x: 350, y: 5))
+        }
+
         @Test("Equal PhotoSource reassignment preserves cached slices while changed source or memory warning purges")
         func photoSourceReassignmentAndCacheLifecycle() async throws {
             let view = TintypeGridView(

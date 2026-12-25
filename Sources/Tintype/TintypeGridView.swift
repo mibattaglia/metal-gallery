@@ -4,10 +4,13 @@
     import UIKit
 
     public final class TintypeGridView<ID: Hashable & Sendable>: UIView {
+        private static var autoScrollEdgeZoneHeight: CGFloat { 56 }
+        private static var maxAutoScrollSpeed: CGFloat { 720 }
+
         public var source: any PhotoSource<ID> {
             didSet {
                 guard !isSamePhotoSource(oldValue, source) else { return }
-                activeDragSweep = nil
+                endDragSelect()
                 coordinator?.setSource(source)
                 refreshViewport()
             }
@@ -17,7 +20,7 @@
             didSet {
                 guard isMultiSelectEnabled != oldValue else { return }
                 if !isMultiSelectEnabled {
-                    activeDragSweep = nil
+                    endDragSelect()
                 }
                 dragPanGesture.isEnabled = isMultiSelectEnabled
             }
@@ -41,6 +44,8 @@
         private var metalView: MTKView?
         private var renderer: GridRenderer?
         private var activeDragSweep: DragSelectionSweep<ID>?
+        private var lastDragViewportPoint: CGPoint?
+        private var autoScrollDisplayLink: CADisplayLink?
 
         public init(source: any PhotoSource<ID>, frame: CGRect = .zero) {
             self.source = source
@@ -86,6 +91,13 @@
                 guard let self else { return false }
                 return self.isMultiSelectEnabled && self.source.count > 0
             }
+            interactionDelegate.onAutoScrollTick = { [weak self, weak interactionDelegate] dt in
+                guard let self else {
+                    interactionDelegate?.onAutoScrollTick = nil
+                    return
+                }
+                self.stepAutoScroll(dt: dt)
+            }
 
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
                 self.metalView?.setNeedsDisplay()
@@ -129,7 +141,10 @@
 
         override public func didMoveToWindow() {
             super.didMoveToWindow()
-            guard window != nil else { return }
+            guard window != nil else {
+                stopAutoScroll()
+                return
+            }
             refreshViewport()
         }
 
@@ -146,13 +161,13 @@
 
         func handleDragSelect(state: UIGestureRecognizer.State, at viewportPoint: CGPoint) {
             guard isMultiSelectEnabled else {
-                activeDragSweep = nil
+                endDragSelect()
                 return
             }
             switch state {
             case .began:
                 guard let anchorIndex = currentLayout().clampedItemIndex(near: viewportPoint) else {
-                    activeDragSweep = nil
+                    endDragSelect()
                     return
                 }
                 let sweep = DragSelectionSweep(
@@ -161,20 +176,96 @@
                     anchorID: source.id(at: anchorIndex)
                 )
                 activeDragSweep = sweep
+                lastDragViewportPoint = viewportPoint
                 applyDragSweep(sweep, to: anchorIndex)
+                updateAutoScroll(for: viewportPoint)
             case .changed:
                 guard
                     let sweep = activeDragSweep,
                     let currentIndex = currentLayout().clampedItemIndex(near: viewportPoint)
                 else {
+                    stopAutoScroll()
                     return
                 }
+                lastDragViewportPoint = viewportPoint
                 applyDragSweep(sweep, to: currentIndex)
+                updateAutoScroll(for: viewportPoint)
             case .ended, .cancelled, .failed:
-                activeDragSweep = nil
+                endDragSelect()
             default:
                 break
             }
+        }
+
+        func autoScrollVelocity(at viewportPoint: CGPoint) -> CGFloat {
+            let topEdge = scrollView.adjustedContentInset.top + Self.autoScrollEdgeZoneHeight
+            let bottomEdge =
+                bounds.height - scrollView.adjustedContentInset.bottom - Self.autoScrollEdgeZoneHeight
+            guard topEdge < bottomEdge else { return 0 }
+            if viewportPoint.y < topEdge {
+                let intensity = min(max((topEdge - viewportPoint.y) / Self.autoScrollEdgeZoneHeight, 0), 1)
+                return -Self.maxAutoScrollSpeed * intensity * intensity
+            }
+            if viewportPoint.y > bottomEdge {
+                let intensity = min(max((viewportPoint.y - bottomEdge) / Self.autoScrollEdgeZoneHeight, 0), 1)
+                return Self.maxAutoScrollSpeed * intensity * intensity
+            }
+            return 0
+        }
+
+        func stepAutoScroll(dt: CFTimeInterval) {
+            guard
+                isMultiSelectEnabled,
+                let sweep = activeDragSweep,
+                let dragPoint = lastDragViewportPoint
+            else {
+                stopAutoScroll()
+                return
+            }
+            let velocity = autoScrollVelocity(at: dragPoint)
+            guard velocity != 0 else {
+                stopAutoScroll()
+                return
+            }
+            let minOffsetY = -scrollView.adjustedContentInset.top
+            let maxOffsetY = max(
+                minOffsetY,
+                scrollView.contentSize.height - bounds.height + scrollView.adjustedContentInset.bottom
+            )
+            let nextOffsetY = min(
+                max(scrollView.contentOffset.y + velocity * CGFloat(dt), minOffsetY),
+                maxOffsetY
+            )
+            guard nextOffsetY != scrollView.contentOffset.y else { return }
+            scrollView.contentOffset.y = nextOffsetY
+            if let index = currentLayout().clampedItemIndex(near: dragPoint) {
+                applyDragSweep(sweep, to: index)
+            }
+        }
+
+        private func updateAutoScroll(for viewportPoint: CGPoint) {
+            guard activeDragSweep != nil, autoScrollVelocity(at: viewportPoint) != 0 else {
+                stopAutoScroll()
+                return
+            }
+            guard autoScrollDisplayLink == nil else { return }
+            let displayLink = CADisplayLink(
+                target: interactionDelegate,
+                selector: #selector(GridInteractionDelegate.handleDisplayLink(_:))
+            )
+            displayLink.add(to: .main, forMode: .common)
+            autoScrollDisplayLink = displayLink
+        }
+
+        private func stopAutoScroll() {
+            autoScrollDisplayLink?.invalidate()
+            autoScrollDisplayLink = nil
+        }
+
+        private func endDragSelect() {
+            activeDragSweep = nil
+            lastDragViewportPoint = nil
+            stopAutoScroll()
         }
 
         private func applyDragSweep(_ sweep: DragSelectionSweep<ID>, to index: Int) {
@@ -228,12 +319,20 @@
         }
 
         private func resolvedClearColor() -> MTLClearColor {
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+            var red: CGFloat = 0
+            var green: CGFloat = 0
+            var blue: CGFloat = 0
+            var alpha: CGFloat = 1
             let color = (backgroundColor ?? .systemBackground).resolvedColor(with: traitCollection)
-            guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else {
+            guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
                 return MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
             }
-            return MTLClearColor(red: Double(r), green: Double(g), blue: Double(b), alpha: Double(a))
+            return MTLClearColor(
+                red: Double(red),
+                green: Double(green),
+                blue: Double(blue),
+                alpha: Double(alpha)
+            )
         }
 
         @objc private func didTap(_ recognizer: UITapGestureRecognizer) {
