@@ -2,9 +2,16 @@ import CoreGraphics
 
 @MainActor
 final class GridTextureCoordinator<ID: Hashable & Sendable> {
-    private struct ActiveLoad {
+    private struct ActiveLoad: Sendable {
         let id: UInt64
         let task: Task<Void, Never>
+    }
+
+    private struct ViewportSnapshot {
+        let columns: Int
+        let viewportWidth: CGFloat
+        let contentOffsetY: CGFloat
+        let viewportHeight: CGFloat
     }
 
     nonisolated private static var defaultMaxConcurrentLoads: Int { 6 }
@@ -13,15 +20,20 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
     let renderer: GridRenderer
     let maxConcurrentLoads: Int
     var onNeedsDisplay: (() -> Void)?
+    var onSourceChange: ((PhotoSourceChange<ID>) -> Void)?
 
-    private let source: any PhotoSource<ID>
-    private var sliceCache: TextureSliceCache
+    private(set) var source: any PhotoSource<ID>
+    private var sliceCache: TextureSliceCache<ID>
     private var preheatTracker = PreheatWindowTracker()
-    private var activeLoads: [Int: ActiveLoad] = [:]
-    private var failedIndices: Set<Int> = []
+    private var activeLoads: [ID: ActiveLoad] = [:]
+    private var failedIDs: Set<ID> = []
     private var nextTaskID: UInt64 = 0
     private var visibleRange: Range<Int> = 0..<0
     private var preheatRange: Range<Int> = 0..<0
+    private var visibleIDs: Set<ID> = []
+    private var preheatIDs: Set<ID> = []
+    private var lastViewport: ViewportSnapshot?
+    private var observationTask: Task<Void, Never>?
 
     init(
         source: any PhotoSource<ID>,
@@ -33,10 +45,32 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
         self.renderer = renderer
         self.maxConcurrentLoads = maxConcurrentLoads
         self.sliceCache = TextureSliceCache(capacity: renderer.sliceCapacity)
+
+        if let observing = source as? any ObservingPhotoSource<ID> {
+            let stream = observing.makeChangeStream()
+            observationTask = Task { [weak self] in
+                for await change in stream {
+                    guard let self else { break }
+                    self.applySourceChange(change)
+                }
+            }
+        }
     }
 
-    func slice(for itemIndex: Int) -> Int? {
-        sliceCache.slice(for: itemIndex)
+    deinit {
+        observationTask?.cancel()
+        for activeLoad in activeLoads.values {
+            activeLoad.task.cancel()
+        }
+    }
+
+    func slice(for id: ID) -> Int? {
+        sliceCache.slice(for: id)
+    }
+
+    func slice(forItemAt index: Int) -> Int? {
+        guard index >= 0, index < source.count else { return nil }
+        return sliceCache.slice(for: source.id(at: index))
     }
 
     func purgeCache() {
@@ -44,15 +78,25 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
         let stopDelta = preheatTracker.reset()
         forwardPreheat(stopDelta, to: source)
         sliceCache.reset()
-        failedIndices.removeAll()
+        failedIDs.removeAll()
         visibleRange = 0..<0
         preheatRange = 0..<0
+        visibleIDs.removeAll()
+        preheatIDs.removeAll()
+        lastViewport = nil
     }
 
     func updateViewport(
         layout: GridLayout,
         viewportHeight: CGFloat
     ) {
+        lastViewport = ViewportSnapshot(
+            columns: layout.columns,
+            viewportWidth: CGFloat(layout.columns) * layout.tileSize,
+            contentOffsetY: -layout.originY,
+            viewportHeight: viewportHeight
+        )
+
         let itemCount = min(layout.itemCount, source.count)
         let rawVisible = layout.visibleIndexRange(viewportHeight: viewportHeight, overscanRows: 0)
         let rawPreheat = layout.visibleIndexRange(
@@ -69,51 +113,101 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
         )
         forwardPreheat(delta, to: source)
 
-        for index in visibleRange where sliceCache.slice(for: index) != nil {
-            sliceCache.markUsed(itemIndex: index)
+        var nextVisibleIDs = Set<ID>(minimumCapacity: visibleRange.count)
+        for index in visibleRange {
+            let id = source.id(at: index)
+            nextVisibleIDs.insert(id)
+            if sliceCache.slice(for: id) != nil {
+                sliceCache.markUsed(id)
+            }
         }
+        visibleIDs = nextVisibleIDs
 
-        for (index, activeLoad) in activeLoads where !preheatRange.contains(index) {
-            activeLoad.task.cancel()
-            activeLoads.removeValue(forKey: index)
+        var nextPreheatIDs = Set<ID>(minimumCapacity: preheatRange.count)
+        for index in preheatRange {
+            nextPreheatIDs.insert(source.id(at: index))
         }
-        if !failedIndices.isEmpty {
-            failedIndices = failedIndices.filter { preheatRange.contains($0) }
+        preheatIDs = nextPreheatIDs
+
+        for (id, activeLoad) in activeLoads where !preheatIDs.contains(id) {
+            activeLoad.task.cancel()
+            activeLoads.removeValue(forKey: id)
+        }
+        if !failedIDs.isEmpty {
+            failedIDs.formIntersection(preheatIDs)
         }
 
         schedulePendingLoads()
     }
 
+    private func applySourceChange(_ change: PhotoSourceChange<ID>) {
+        let stopDelta = preheatTracker.reset()
+        forwardPreheat(stopDelta, to: source)
+
+        source = change.updatedSource
+
+        if change.requiresFullReload {
+            cancelAllLoads()
+            sliceCache.reset()
+            failedIDs.removeAll()
+        } else {
+            for id in change.removedIDs.union(change.invalidatedIDs) {
+                if let activeLoad = activeLoads.removeValue(forKey: id) {
+                    activeLoad.task.cancel()
+                }
+                sliceCache.removeSlice(for: id)
+                failedIDs.remove(id)
+            }
+        }
+
+        if let onSourceChange {
+            onSourceChange(change)
+        } else if let lastViewport {
+            let updatedLayout = GridLayout(
+                itemCount: source.count,
+                columns: lastViewport.columns,
+                viewportWidth: lastViewport.viewportWidth,
+                contentOffsetY: lastViewport.contentOffsetY
+            )
+            updateViewport(layout: updatedLayout, viewportHeight: lastViewport.viewportHeight)
+            onNeedsDisplay?()
+        }
+    }
+
     private func schedulePendingLoads() {
         guard
             activeLoads.count < maxConcurrentLoads,
-            sliceCache.hasAvailableSlice(protectedIndices: visibleRange)
+            sliceCache.hasAvailableSlice(protectedIDs: visibleIDs)
         else {
             return
         }
 
-        for index in visibleRange where needsLoad(for: index) {
-            startLoad(for: index)
+        for index in visibleRange {
+            let id = source.id(at: index)
+            guard needsLoad(for: id) else { continue }
+            startLoad(for: id, at: index)
             if activeLoads.count >= maxConcurrentLoads {
                 return
             }
         }
 
-        for index in preheatRange where !visibleRange.contains(index) && needsLoad(for: index) {
-            startLoad(for: index)
+        for index in preheatRange where !visibleRange.contains(index) {
+            let id = source.id(at: index)
+            guard needsLoad(for: id) else { continue }
+            startLoad(for: id, at: index)
             if activeLoads.count >= maxConcurrentLoads {
                 return
             }
         }
     }
 
-    private func needsLoad(for index: Int) -> Bool {
-        sliceCache.slice(for: index) == nil
-            && activeLoads[index] == nil
-            && !failedIndices.contains(index)
+    private func needsLoad(for id: ID) -> Bool {
+        sliceCache.slice(for: id) == nil
+            && activeLoads[id] == nil
+            && !failedIDs.contains(id)
     }
 
-    private func startLoad(for index: Int) {
+    private func startLoad(for id: ID, at index: Int) {
         nextTaskID &+= 1
         let taskID = nextTaskID
         let currentSource = source
@@ -124,32 +218,32 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
                 index: index
             )
             self?.handleCompletedLoad(
-                index: index,
+                id: id,
                 taskID: taskID,
                 wasCancelled: Task.isCancelled,
                 tileBytes: tileBytes
             )
         }
-        activeLoads[index] = ActiveLoad(id: taskID, task: task)
+        activeLoads[id] = ActiveLoad(id: taskID, task: task)
     }
 
     private func handleCompletedLoad(
-        index: Int,
+        id: ID,
         taskID: UInt64,
         wasCancelled: Bool,
         tileBytes: [UInt8]?
     ) {
-        guard activeLoads[index]?.id == taskID else { return }
-        activeLoads.removeValue(forKey: index)
+        guard activeLoads[id]?.id == taskID else { return }
+        activeLoads.removeValue(forKey: id)
 
-        if !wasCancelled, preheatRange.contains(index) {
+        if !wasCancelled, preheatIDs.contains(id) {
             if let tileBytes {
-                if let slice = sliceCache.acquireSlice(for: index, protectedIndices: visibleRange) {
+                if let slice = sliceCache.acquireSlice(for: id, protectedIDs: visibleIDs) {
                     renderer.uploadTile(tileBytes, toSlice: slice)
                     onNeedsDisplay?()
                 }
             } else {
-                failedIndices.insert(index)
+                failedIDs.insert(id)
             }
         }
 

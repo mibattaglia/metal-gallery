@@ -5,6 +5,23 @@
 
     @testable import Tintype
 
+    private struct ObservingStubPhotoSource: ObservingPhotoSource {
+        private static let thumbnail: CGImage? = UIGraphicsImageRenderer(
+            size: CGSize(width: 2, height: 2)
+        ).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }.cgImage
+
+        let ids: [String]
+        let stream: AsyncStream<PhotoSourceChange<String>>
+
+        var count: Int { ids.count }
+        func id(at index: Int) -> String { ids[index] }
+        func loadThumbnail(at index: Int, pixelSize: Int) async -> CGImage? { Self.thumbnail }
+        func makeChangeStream() -> AsyncStream<PhotoSourceChange<String>> { stream }
+    }
+
     @Suite("Tintype UIKit Grid View")
     @MainActor
     struct TintypeGridViewTests {
@@ -136,7 +153,7 @@
                 var resumed = false
                 coordinator.onNeedsDisplay = { [weak coordinator] in
                     previousOnNeedsDisplay?()
-                    guard !resumed, coordinator?.slice(for: 0) != nil else { return }
+                    guard !resumed, coordinator?.slice(forItemAt: 0) != nil else { return }
                     resumed = true
                     coordinator?.onNeedsDisplay = previousOnNeedsDisplay
                     continuation.resume()
@@ -145,12 +162,96 @@
                 view.layoutIfNeeded()
             }
 
-            #expect(coordinator.slice(for: 0) != nil)
+            #expect(coordinator.slice(forItemAt: 0) != nil)
             NotificationCenter.default.post(
                 name: UIApplication.didReceiveMemoryWarningNotification,
                 object: nil
             )
-            #expect(coordinator.slice(for: 0) == nil)
+            #expect(coordinator.slice(forItemAt: 0) == nil)
+        }
+
+        @Test(
+            "ObservingPhotoSource changes prune deleted selections, update contentSize, and preserve or clamp scroll offset"
+        )
+        func observingPhotoSourceReconcilesSelectionAndScrollOffset() async throws {
+            let (stream, changeContinuation) = AsyncStream<PhotoSourceChange<String>>.makeStream()
+            let initialIDs = (0..<40).map { "photo-\($0)" }
+            let view = TintypeGridView(
+                source: ObservingStubPhotoSource(ids: initialIDs, stream: stream),
+                frame: CGRect(x: 0, y: 0, width: 400, height: 250)
+            )
+            view.layoutIfNeeded()
+            let coordinator = try #require(view.coordinator)
+
+            #expect(view.scrollView.contentSize == CGSize(width: 400, height: 1000))
+            view.selectedIDs = ["photo-1", "photo-5", "photo-30"]
+            view.scrollView.contentOffset = CGPoint(x: 0, y: 200)
+
+            var selectionHistory: [Set<String>] = []
+            view.onSelectionChange = { selectionHistory.append($0) }
+
+            func emit(_ change: PhotoSourceChange<String>) async {
+                let previousOnSourceChange = coordinator.onSourceChange
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    coordinator.onSourceChange = { received in
+                        previousOnSourceChange?(received)
+                        coordinator.onSourceChange = previousOnSourceChange
+                        continuation.resume()
+                    }
+                    changeContinuation.yield(change)
+                }
+            }
+
+            // Remove 16 items (including selected "photo-1"); 24 items -> 6 rows -> 600pt height (maxOffsetY = 350).
+            let phase1Removed = Set((0..<17).map { "photo-\($0)" }).subtracting(["photo-5"])
+            let phase1IDs = initialIDs.filter { !phase1Removed.contains($0) }
+            await emit(
+                PhotoSourceChange(
+                    updatedSource: ObservingStubPhotoSource(ids: phase1IDs, stream: stream),
+                    removedIDs: phase1Removed
+                )
+            )
+
+            #expect(view.selectedIDs == ["photo-5", "photo-30"])
+            #expect(selectionHistory == [["photo-5", "photo-30"]])
+            #expect(view.scrollView.contentSize == CGSize(width: 400, height: 600))
+            #expect(view.scrollView.contentOffset.y == 200)
+
+            var tappedID: String?
+            view.onTap = { _, id in tappedID = id }
+            view.handleTap(at: CGPoint(x: 50, y: 50))
+            #expect(tappedID == phase1IDs[8])
+
+            // Scroll near bottom (340 <= 350), then delete 12 more items -> 12 items -> 300pt height (maxOffsetY = 50).
+            view.scrollView.contentOffset = CGPoint(x: 0, y: 340)
+            let phase2IDs = Array(phase1IDs.suffix(12))
+            let phase2Removed = Set(phase1IDs.prefix(12))
+            await emit(
+                PhotoSourceChange(
+                    updatedSource: ObservingStubPhotoSource(ids: phase2IDs, stream: stream),
+                    removedIDs: phase2Removed
+                )
+            )
+
+            #expect(view.selectedIDs == ["photo-30"])
+            #expect(selectionHistory.last == ["photo-30"])
+            #expect(view.scrollView.contentSize == CGSize(width: 400, height: 300))
+            #expect(view.scrollView.contentOffset.y == 50)
+
+            // Full reload shrinking to 4 items (100pt height < 250pt viewport) prunes missing selections and clamps to 0.
+            let phase3IDs = (100..<104).map { "photo-\($0)" }
+            await emit(
+                PhotoSourceChange(
+                    updatedSource: ObservingStubPhotoSource(ids: phase3IDs, stream: stream),
+                    requiresFullReload: true
+                )
+            )
+            changeContinuation.finish()
+
+            #expect(view.selectedIDs.isEmpty)
+            #expect(selectionHistory.last == [])
+            #expect(view.scrollView.contentSize == CGSize(width: 400, height: 100))
+            #expect(view.scrollView.contentOffset.y == 0)
         }
     }
 #endif
