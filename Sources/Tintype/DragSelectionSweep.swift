@@ -11,7 +11,7 @@ struct DragSelectionSweep<ID: Hashable & Sendable>: Equatable, Sendable {
 
     func selection(
         sweepingTo currentIndex: Int,
-        in source: PhotoSource<ID>
+        in source: some PhotoSource<ID>
     ) -> Set<ID> {
         guard source.count > 0 else { return initialSelection }
         let clampedAnchor = min(max(0, anchorIndex), source.count - 1)

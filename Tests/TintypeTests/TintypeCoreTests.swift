@@ -1,4 +1,5 @@
 import CoreGraphics
+import Photos
 import Testing
 import os
 
@@ -6,6 +7,52 @@ import os
 
 @Suite("Tintype Core Data Types")
 struct TintypeCoreTests {
+    private struct StringPhotoSource: PhotoSource {
+        let count: Int
+
+        func id(at index: Int) -> String {
+            "photo-\(index)"
+        }
+
+        func loadThumbnail(at index: Int, pixelSize: Int) async -> CGImage? {
+            nil
+        }
+    }
+
+    private struct RecordingPreheatSource: PreheatablePhotoSource {
+        struct RecordedDelta: Equatable {
+            let stoppedRanges: [Range<Int>]?
+            let stoppedPixelSize: Int?
+            let startedRanges: [Range<Int>]?
+            let startedPixelSize: Int?
+        }
+
+        let count: Int
+        let deltas = OSAllocatedUnfairLock(initialState: [RecordedDelta]())
+
+        func id(at index: Int) -> Int {
+            index
+        }
+
+        func loadThumbnail(at index: Int, pixelSize: Int) async -> CGImage? {
+            nil
+        }
+
+        func applyPreheat(_ delta: PreheatWindowTracker.Delta) {
+            guard !delta.isEmpty else { return }
+            deltas.withLock {
+                $0.append(
+                    RecordedDelta(
+                        stoppedRanges: delta.stopped?.ranges,
+                        stoppedPixelSize: delta.stopped?.pixelSize,
+                        startedRanges: delta.started?.ranges,
+                        startedPixelSize: delta.started?.pixelSize
+                    )
+                )
+            }
+        }
+    }
+
     @Test("GridLayout defaults to 4 columns and handles empty or zero-width viewports safely")
     func gridLayoutDefaultsAndZeroWidth() {
         let layout = GridLayout(itemCount: 10, viewportWidth: 400)
@@ -74,13 +121,10 @@ struct TintypeCoreTests {
         #expect(inset.itemIndex(at: CGPoint(x: 50, y: 75)) == 0)
     }
 
-    @Test("Drag selection sweep adds or removes across range and reverts cleanly when backing up")
+    @Test("Drag selection sweep works with generic and existential PhotoSource and reverts cleanly")
     func dragSelectionSweepReversibility() {
-        let source = PhotoSource<String>(
-            count: 8,
-            idAt: { "photo-\($0)" },
-            loadThumbnail: { _, _ in nil }
-        )
+        let source = StringPhotoSource(count: 8)
+        let existentialSource: any PhotoSource<String> = source
 
         let initial: Set<String> = ["photo-0", "photo-4"]
         #expect(GridSelection.toggling("photo-4", in: initial) == ["photo-0"])
@@ -97,7 +141,7 @@ struct TintypeCoreTests {
                 == ["photo-0", "photo-2", "photo-3", "photo-4", "photo-5"]
         )
         #expect(
-            addSweep.selection(sweepingTo: 3, in: source)
+            addSweep.selection(sweepingTo: 3, in: existentialSource)
                 == ["photo-0", "photo-2", "photo-3", "photo-4"]
         )
 
@@ -105,41 +149,16 @@ struct TintypeCoreTests {
         let removeSweep = DragSelectionSweep(
             initialSelection: initial,
             anchorIndex: 4,
-            anchorID: source.id(at: 4)
+            anchorID: existentialSource.id(at: 4)
         )
         #expect(removeSweep.selection(sweepingTo: 0, in: source) == [])
-        #expect(removeSweep.selection(sweepingTo: 2, in: source) == ["photo-0"])
+        #expect(removeSweep.selection(sweepingTo: 2, in: existentialSource) == ["photo-0"])
     }
 
     @Test("PreheatWindowTracker diffs scroll windows and stops old pixelSize on viewport resize")
-    func preheatWindowDiffingAndSourceForwarding() async {
-        struct RecordedDelta: Equatable {
-            let stoppedRanges: [Range<Int>]?
-            let stoppedPixelSize: Int?
-            let startedRanges: [Range<Int>]?
-            let startedPixelSize: Int?
-        }
-
+    func preheatWindowDiffingAndSourceForwarding() {
         var tracker = PreheatWindowTracker()
-        let recordedDeltas = OSAllocatedUnfairLock(initialState: [RecordedDelta]())
-
-        let source = PhotoSource<Int>(
-            count: 100,
-            idAt: { $0 },
-            loadThumbnail: { _, _ in nil },
-            preheat: { delta in
-                recordedDeltas.withLock {
-                    $0.append(
-                        RecordedDelta(
-                            stoppedRanges: delta.stopped?.ranges,
-                            stoppedPixelSize: delta.stopped?.pixelSize,
-                            startedRanges: delta.started?.ranges,
-                            startedPixelSize: delta.started?.pixelSize
-                        )
-                    )
-                }
-            }
-        )
+        let source = RecordingPreheatSource(count: 100)
 
         let first = tracker.update(window: 0..<30, pixelSize: 196, itemCount: source.count)
         source.applyPreheat(first)
@@ -161,26 +180,26 @@ struct TintypeCoreTests {
         source.applyPreheat(cleared)
 
         #expect(
-            recordedDeltas.withLock { $0 } == [
-                RecordedDelta(
+            source.deltas.withLock { $0 } == [
+                RecordingPreheatSource.RecordedDelta(
                     stoppedRanges: nil,
                     stoppedPixelSize: nil,
                     startedRanges: [0..<30],
                     startedPixelSize: 196
                 ),
-                RecordedDelta(
+                RecordingPreheatSource.RecordedDelta(
                     stoppedRanges: [0..<10],
                     stoppedPixelSize: 196,
                     startedRanges: [30..<45],
                     startedPixelSize: 196
                 ),
-                RecordedDelta(
+                RecordingPreheatSource.RecordedDelta(
                     stoppedRanges: [10..<45],
                     stoppedPixelSize: 196,
                     startedRanges: [15..<25],
                     startedPixelSize: 256
                 ),
-                RecordedDelta(
+                RecordingPreheatSource.RecordedDelta(
                     stoppedRanges: [15..<25],
                     stoppedPixelSize: 256,
                     startedRanges: nil,
@@ -188,10 +207,25 @@ struct TintypeCoreTests {
                 ),
             ]
         )
+    }
 
-        // Out-of-bounds thumbnail requests safely return nil without invoking loader
-        #expect(await source.loadThumbnail(at: -1, pixelSize: 196) == nil)
-        #expect(await source.loadThumbnail(at: 100, pixelSize: 196) == nil)
-        #expect(await source.loadThumbnail(at: 0, pixelSize: 0) == nil)
+    @Test("PhotosPhotoSource supports static member lookup in generic and existential contexts and guards bounds")
+    func photosPhotoSourceStaticLookupAndBounds() async {
+        func countGeneric(_ source: some PhotoSource<String>) -> Int {
+            source.count
+        }
+
+        func countExistential(_ source: any PhotoSource<String>) -> Int {
+            source.count
+        }
+
+        let emptyFetchResult = PHFetchResult<PHAsset>()
+        #expect(countGeneric(.photos(emptyFetchResult)) == 0)
+        #expect(countExistential(.photos(emptyFetchResult)) == 0)
+
+        let existential: any PhotoSource<String> = .photos(emptyFetchResult)
+        #expect(await existential.loadThumbnail(at: -1, pixelSize: 196) == nil)
+        #expect(await existential.loadThumbnail(at: 0, pixelSize: 196) == nil)
+        #expect(await existential.loadThumbnail(at: 0, pixelSize: 0) == nil)
     }
 }
