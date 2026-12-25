@@ -9,104 +9,11 @@ import os
     import AppKit
 #endif
 
-struct PreheatDelta: Equatable, Sendable {
-    struct Batch: Equatable, Sendable {
-        let ranges: [Range<Int>]
-        let pixelSize: Int
-
-        fileprivate init(ranges: [Range<Int>], pixelSize: Int) {
-            self.ranges = ranges.filter { !$0.isEmpty }
-            self.pixelSize = pixelSize
-        }
-    }
-
-    let stopped: Batch?
-    let started: Batch?
-
-    fileprivate init(stopped: Batch? = nil, started: Batch? = nil) {
-        self.stopped = (stopped?.ranges.isEmpty == false) ? stopped : nil
-        self.started = (started?.ranges.isEmpty == false) ? started : nil
-    }
-
-    fileprivate var isEmpty: Bool {
-        stopped == nil && started == nil
-    }
-}
-
-struct PreheatWindowTracker: Equatable, Sendable {
-    private var currentWindow: Range<Int> = 0..<0
-    private var currentPixelSize: Int = 0
-
-    mutating func update(
-        window rawWindow: Range<Int>,
-        pixelSize: Int,
-        itemCount: Int
-    ) -> PreheatDelta {
-        let safeCount = max(0, itemCount)
-        let lower = min(max(0, rawWindow.lowerBound), safeCount)
-        let upper = min(max(lower, rawWindow.upperBound), safeCount)
-        let clampedWindow = (pixelSize > 0) ? (lower..<upper) : (0..<0)
-
-        if clampedWindow.isEmpty {
-            return reset()
-        }
-
-        if currentWindow.isEmpty || currentPixelSize != pixelSize {
-            let stopped =
-                currentWindow.isEmpty
-                ? nil
-                : PreheatDelta.Batch(ranges: [currentWindow], pixelSize: currentPixelSize)
-            let started = PreheatDelta.Batch(ranges: [clampedWindow], pixelSize: pixelSize)
-            currentWindow = clampedWindow
-            currentPixelSize = pixelSize
-            return PreheatDelta(stopped: stopped, started: started)
-        }
-
-        if clampedWindow == currentWindow {
-            return PreheatDelta()
-        }
-
-        let removed = Self.subtract(currentWindow, minus: clampedWindow)
-        let added = Self.subtract(clampedWindow, minus: currentWindow)
-        currentWindow = clampedWindow
-        return PreheatDelta(
-            stopped: removed.isEmpty ? nil : PreheatDelta.Batch(ranges: removed, pixelSize: pixelSize),
-            started: added.isEmpty ? nil : PreheatDelta.Batch(ranges: added, pixelSize: pixelSize)
-        )
-    }
-
-    mutating func reset() -> PreheatDelta {
-        guard !currentWindow.isEmpty else {
-            currentPixelSize = 0
-            return PreheatDelta()
-        }
-        let stopped = PreheatDelta.Batch(ranges: [currentWindow], pixelSize: currentPixelSize)
-        currentWindow = 0..<0
-        currentPixelSize = 0
-        return PreheatDelta(stopped: stopped, started: nil)
-    }
-
-    private static func subtract(_ lhs: Range<Int>, minus rhs: Range<Int>) -> [Range<Int>] {
-        guard !lhs.isEmpty else { return [] }
-        if rhs.isEmpty || rhs.upperBound <= lhs.lowerBound || rhs.lowerBound >= lhs.upperBound {
-            return [lhs]
-        }
-        var remaining: [Range<Int>] = []
-        if lhs.lowerBound < rhs.lowerBound {
-            remaining.append(lhs.lowerBound..<rhs.lowerBound)
-        }
-        if rhs.upperBound < lhs.upperBound {
-            remaining.append(rhs.upperBound..<lhs.upperBound)
-        }
-        return remaining
-    }
-}
-
 public struct PhotoSource<ID: Hashable & Sendable>: Sendable {
     let count: Int
     private let idAt: @Sendable (Int) -> ID
     private let thumbnailLoader: @Sendable (Int, Int) async -> CGImage?
-    private let preheatHandler: (@Sendable (PreheatDelta) -> Void)?
+    private let preheatHandler: (@Sendable (PreheatWindowTracker.Delta) -> Void)?
 
     public init(
         count: Int,
@@ -120,9 +27,10 @@ public struct PhotoSource<ID: Hashable & Sendable>: Sendable {
         count: Int,
         idAt: @escaping @Sendable (Int) -> ID,
         loadThumbnail: @escaping @Sendable (Int, Int) async -> CGImage?,
-        preheat: (@Sendable (PreheatDelta) -> Void)?
+        preheat: (@Sendable (PreheatWindowTracker.Delta) -> Void)?
     ) {
-        self.count = max(0, count)
+        precondition(count >= 0, "PhotoSource count must be non-negative")
+        self.count = count
         self.idAt = idAt
         self.thumbnailLoader = loadThumbnail
         self.preheatHandler = preheat
@@ -138,7 +46,7 @@ public struct PhotoSource<ID: Hashable & Sendable>: Sendable {
         return await thumbnailLoader(index, pixelSize)
     }
 
-    func applyPreheat(_ delta: PreheatDelta) {
+    func applyPreheat(_ delta: PreheatWindowTracker.Delta) {
         guard !delta.isEmpty else { return }
         preheatHandler?(delta)
     }
@@ -172,7 +80,7 @@ extension PhotoSource where ID == String {
                 guard !Task.isCancelled else { return nil }
                 let asset = box.fetchResult.object(at: index)
                 let targetSize = CGSize(width: pixelSize, height: pixelSize)
-                let options = Self.makeImageRequestOptions(pixelSize: pixelSize)
+                let options = Self.makeImageRequestOptions()
                 let gate = OSAllocatedUnfairLock(initialState: PhotoRequestGate())
 
                 return await withTaskCancellationHandler {
@@ -196,10 +104,7 @@ extension PhotoSource where ID == String {
                             contentMode: .aspectFill,
                             options: options
                         ) { image, info in
-                            if let isDegraded = info?[PHImageResultIsDegradedKey] as? Bool,
-                                isDegraded,
-                                options.deliveryMode != .fastFormat
-                            {
+                            if let isDegraded = info?[PHImageResultIsDegradedKey] as? Bool, isDegraded {
                                 return
                             }
                             let cgImage = Self.extractCGImage(from: image)
@@ -238,6 +143,7 @@ extension PhotoSource where ID == String {
                 }
             },
             preheat: { delta in
+                let options = Self.makeImageRequestOptions()
                 if let stopped = delta.stopped {
                     let assets = Self.assets(in: stopped.ranges, from: box.fetchResult, limit: count)
                     if !assets.isEmpty {
@@ -245,7 +151,7 @@ extension PhotoSource where ID == String {
                             for: assets,
                             targetSize: CGSize(width: stopped.pixelSize, height: stopped.pixelSize),
                             contentMode: .aspectFill,
-                            options: Self.makeImageRequestOptions(pixelSize: stopped.pixelSize)
+                            options: options
                         )
                     }
                 }
@@ -256,7 +162,7 @@ extension PhotoSource where ID == String {
                             for: assets,
                             targetSize: CGSize(width: started.pixelSize, height: started.pixelSize),
                             contentMode: .aspectFill,
-                            options: Self.makeImageRequestOptions(pixelSize: started.pixelSize)
+                            options: options
                         )
                     }
                 }
@@ -264,10 +170,9 @@ extension PhotoSource where ID == String {
         )
     }
 
-    private static func makeImageRequestOptions(pixelSize: Int) -> PHImageRequestOptions {
+    private static func makeImageRequestOptions() -> PHImageRequestOptions {
         let options = PHImageRequestOptions()
-        options.deliveryMode =
-            pixelSize <= TextureTier.micro.pixelSize ? .fastFormat : .highQualityFormat
+        options.deliveryMode = .highQualityFormat
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = true
         options.isSynchronous = false

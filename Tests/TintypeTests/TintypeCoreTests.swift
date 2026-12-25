@@ -6,110 +6,72 @@ import os
 
 @Suite("Tintype Core Data Types")
 struct TintypeCoreTests {
-    @Test("Zoom steps sanitize input, bracket continuous pinch, and snap with velocity")
-    func zoomStepsBracketingAndSnapping() {
-        let steps = GridZoomSteps([9, 0, -3, 3, 5, 3, 1, 13])
-        #expect(steps.values == [1, 3, 5, 9, 13])
-        #expect(steps.nearestStep(to: 4) == 3)
-        #expect(steps.nearestStep(to: 8) == 9)
+    @Test("GridLayout defaults to 4 columns and handles empty or zero-width viewports safely")
+    func gridLayoutDefaultsAndZeroWidth() {
+        let layout = GridLayout(itemCount: 10, viewportWidth: 400)
+        #expect(GridLayout.defaultColumns == 4)
+        #expect(layout.columns == 4)
+        #expect(layout.tileSize == 100)
+        #expect(layout.rowCount == 3)
+        #expect(layout.contentHeight == 300)
+        #expect(layout.rect(forItemAt: 0) == CGRect(x: 0, y: 0, width: 100, height: 100))
+        #expect(layout.rect(forItemAt: 9) == CGRect(x: 100, y: 200, width: 100, height: 100))
 
-        let width: CGFloat = 390
-        let exactThree = steps.bracket(forTileSize: 130, viewportWidth: width)
-        #expect(exactThree.coarseColumns == 3)
-        #expect(exactThree.denseColumns == 3)
-        #expect(!exactThree.isTransitioning)
-        #expect(exactThree.coarseAlpha == 1)
-
-        // Halfway between 3 cols (130pt) and 5 cols (78pt) -> 104pt
-        let mid = steps.bracket(forTileSize: 104, viewportWidth: width)
-        #expect(mid.coarseColumns == 3)
-        #expect(mid.denseColumns == 5)
-        #expect(mid.isTransitioning)
-        #expect(abs(mid.progress - 0.5) < 0.0001)
-        #expect(mid.coarseAlpha > 0 && mid.coarseAlpha < 1)
-
-        // Continues seamlessly into 5..9 bracket (78pt..43.33pt) in one continuous gesture
-        let denser = steps.bracket(forTileSize: 60, viewportWidth: width)
-        #expect(denser.coarseColumns == 5)
-        #expect(denser.denseColumns == 9)
-        #expect(denser.isTransitioning)
-
-        // Velocity nudges snap across midpoint
-        #expect(steps.snapColumns(forTileSize: 110, scaleVelocity: -2.0, viewportWidth: width) == 5)
-        #expect(steps.snapColumns(forTileSize: 98, scaleVelocity: 2.0, viewportWidth: width) == 3)
+        // Zero-width viewport occurs before UIKit's first layout pass and stays safe at runtime
+        let zeroWidth = GridLayout(itemCount: 10, viewportWidth: 0)
+        #expect(zeroWidth.tileSize == 0)
+        #expect(zeroWidth.visibleIndexRange(viewportHeight: 300) == 0..<0)
+        #expect(zeroWidth.itemIndex(at: CGPoint(x: 10, y: 10)) == nil)
+        #expect(zeroWidth.clampedItemIndex(near: CGPoint(x: 10, y: 10)) == nil)
     }
 
     @Test("Flush grid layout computes visible ranges, hit-tests partial final rows, and clamps drags")
     func gridLayoutRangesAndHitTesting() {
-        // 10 items in 3 columns -> 4 rows (last row has only item 9 in column 0), 100x100 tiles
-        let scrolled = GridLayerLayout.scrolled(
+        // 10 items in 4 columns -> 3 rows (last row has items 8 and 9 in columns 0 and 1), 100x100 tiles
+        let scrolled = GridLayout(
             itemCount: 10,
-            columns: 3,
-            viewportWidth: 300,
+            viewportWidth: 400,
             contentOffsetY: 100
         )
-        #expect(scrolled.rowCount == 4)
-        #expect(scrolled.contentHeight == 400)
+        #expect(scrolled.rowCount == 3)
+        #expect(scrolled.contentHeight == 300)
 
-        // Viewport 300x250 at offset 100 sees rows 1, 2, 3 -> items 3..<10 (row 0 is strictly above)
-        #expect(scrolled.visibleIndexRange(in: CGSize(width: 300, height: 250)) == 3..<10)
-        #expect(scrolled.visibleIndexRange(in: CGSize(width: 300, height: 150), overscanRows: 1) == 0..<10)
+        // Viewport height 150 at offset 100 sees rows 1 and 2 -> items 4..<10 (row 0 is strictly above)
+        #expect(scrolled.visibleIndexRange(viewportHeight: 150) == 4..<10)
+        #expect(scrolled.visibleIndexRange(viewportHeight: 150, overscanRows: 1) == 0..<10)
 
-        // Rubber-banding completely above top returns empty visible range
-        let rubberBanded = GridLayerLayout.scrolled(
+        // Rubber-banding completely above top or below bottom returns empty visible range
+        let rubberBandedTop = GridLayout(
             itemCount: 10,
-            columns: 3,
-            viewportWidth: 300,
+            viewportWidth: 400,
             contentOffsetY: -300
         )
-        #expect(rubberBanded.visibleIndexRange(in: CGSize(width: 300, height: 250)) == 0..<0)
+        #expect(rubberBandedTop.visibleIndexRange(viewportHeight: 250) == 0..<0)
 
-        // Item 9 occupies x: 0..<100 on the last row (viewport y: 200..<300 when scrolled by 100)
-        #expect(scrolled.itemIndex(at: CGPoint(x: 50, y: 250)) == 9)
+        let rubberBandedBottom = GridLayout(
+            itemCount: 10,
+            viewportWidth: 400,
+            contentOffsetY: 400
+        )
+        #expect(rubberBandedBottom.visibleIndexRange(viewportHeight: 250) == 0..<0)
+
+        // Item 9 occupies x: 100..<200 on row 2 (viewport y: 100..<200 when scrolled by 100)
+        #expect(scrolled.itemIndex(at: CGPoint(x: 150, y: 150)) == 9)
         // Empty trailing slot on partial last row returns nil for tap, but clamps to last item for drag
-        #expect(scrolled.itemIndex(at: CGPoint(x: 150, y: 250)) == nil)
-        #expect(scrolled.clampedItemIndex(near: CGPoint(x: 350, y: 250)) == 9)
-        #expect(scrolled.clampedItemIndex(near: CGPoint(x: -40, y: 10)) == 3)
-    }
+        #expect(scrolled.itemIndex(at: CGPoint(x: 250, y: 150)) == nil)
+        #expect(scrolled.clampedItemIndex(near: CGPoint(x: 450, y: 150)) == 9)
+        #expect(scrolled.clampedItemIndex(near: CGPoint(x: -40, y: 10)) == 4)
 
-    @Test("Anchored pinch layers stay full-bleed on dense pass and hand off exact scroll offset")
-    func anchoredPinchAndScrollHandoff() {
-        let viewport = CGSize(width: 390, height: 800)
-        let focal = CGPoint(x: 65, y: 320)
-
-        // Dense 5-col layer during 3<->5 pinch at tileSize = 110 (gridWidth = 550 >= 390)
-        let dense = GridLayerLayout.anchored(
-            itemCount: 200,
-            columns: 5,
-            tileSize: 110,
-            anchorIndex: 44,
-            anchorViewportPoint: focal,
-            viewportSize: viewport,
-            clampHorizontalToViewport: true
+        // Top inset shifts row 0 down into the viewport
+        let inset = GridLayout(
+            itemCount: 10,
+            viewportWidth: 400,
+            contentOffsetY: 0,
+            topInset: 50
         )
-        // Must cover [0, 390] horizontally with zero left/right gutters
-        #expect(dense.origin.x <= 0)
-        #expect(dense.origin.x + CGFloat(dense.columns) * dense.tileSize >= viewport.width)
-
-        // Post-pinch handoff to 5-col resting grid keeps anchorIndex at exact focal.y
-        let settled = GridLayerLayout.scrolled(
-            itemCount: 200,
-            columns: 5,
-            viewportWidth: viewport.width,
-            contentOffsetY: 0
-        )
-        let handoffOffsetY = settled.contentOffsetY(
-            keepingAnchor: 44,
-            atViewportY: focal.y,
-            viewportHeight: viewport.height
-        )
-        let handedOff = GridLayerLayout.scrolled(
-            itemCount: 200,
-            columns: 5,
-            viewportWidth: viewport.width,
-            contentOffsetY: handoffOffsetY
-        )
-        #expect(abs(handedOff.rect(forItemAt: 44).midY - focal.y) < 0.0001)
+        #expect(inset.rect(forItemAt: 0) == CGRect(x: 0, y: 50, width: 100, height: 100))
+        #expect(inset.itemIndex(at: CGPoint(x: 50, y: 25)) == nil)
+        #expect(inset.itemIndex(at: CGPoint(x: 50, y: 75)) == 0)
     }
 
     @Test("Drag selection sweep adds or removes across range and reverts cleanly when backing up")
@@ -149,30 +111,7 @@ struct TintypeCoreTests {
         #expect(removeSweep.selection(sweepingTo: 2, in: source) == ["photo-0"])
     }
 
-    @Test("Texture tier selection and resident LOD fallback priority")
-    func textureTierFallback() {
-        #expect(TextureTier.target(forDisplayedPixelSize: 91) == .micro)
-        #expect(TextureTier.target(forDisplayedPixelSize: 131) == .micro)
-        #expect(TextureTier.target(forDisplayedPixelSize: 236) == .standard)
-        #expect(TextureTier.target(forDisplayedPixelSize: 393) == .hero)
-
-        let empty: TextureTierMask = []
-        #expect(empty.bestAvailable(for: .standard) == nil)
-
-        // Progressive blurry fallback when zooming in before standard finishes decoding
-        let microOnly: TextureTierMask = [.micro]
-        #expect(microOnly.bestAvailable(for: .standard) == .micro)
-
-        // Free downsample if hero is already resident when zooming out to standard
-        let microAndHero: TextureTierMask = [.micro, .hero]
-        #expect(microAndHero.bestAvailable(for: .standard) == .hero)
-
-        // Exact match wins when resident
-        let allTiers: TextureTierMask = [.micro, .standard, .hero]
-        #expect(allTiers.bestAvailable(for: .standard) == .standard)
-    }
-
-    @Test("PreheatWindowTracker diffs scroll windows and stops old pixelSize on zoom tier change")
+    @Test("PreheatWindowTracker diffs scroll windows and stops old pixelSize on viewport resize")
     func preheatWindowDiffingAndSourceForwarding() async {
         struct RecordedDelta: Equatable {
             let stoppedRanges: [Range<Int>]?
@@ -202,20 +141,24 @@ struct TintypeCoreTests {
             }
         )
 
-        let first = tracker.update(window: 0..<30, pixelSize: 128, itemCount: source.count)
+        let first = tracker.update(window: 0..<30, pixelSize: 196, itemCount: source.count)
         source.applyPreheat(first)
 
-        // Scroll down with overlap: stops 0..<10, starts 30..<45 at 128px
-        let scrolled = tracker.update(window: 10..<45, pixelSize: 128, itemCount: source.count)
+        // Scroll down with overlap: stops 0..<10, starts 30..<45 at 196px
+        let scrolled = tracker.update(window: 10..<45, pixelSize: 196, itemCount: source.count)
         source.applyPreheat(scrolled)
 
         // Repeat identical window: empty delta, not forwarded
-        let unchanged = tracker.update(window: 10..<45, pixelSize: 128, itemCount: source.count)
+        let unchanged = tracker.update(window: 10..<45, pixelSize: 196, itemCount: source.count)
         source.applyPreheat(unchanged)
 
-        // Pinch zoom changes target pixelSize to 256: stops 10..<45 at OLD 128px, starts 15..<25 at NEW 256px
-        let zoomed = tracker.update(window: 15..<25, pixelSize: 256, itemCount: source.count)
-        source.applyPreheat(zoomed)
+        // Viewport resize changes target pixelSize to 256: stops 10..<45 at OLD 196px, starts 15..<25 at NEW 256px
+        let resized = tracker.update(window: 15..<25, pixelSize: 256, itemCount: source.count)
+        source.applyPreheat(resized)
+
+        // Clearing the window stops the active preheat range
+        let cleared = tracker.reset()
+        source.applyPreheat(cleared)
 
         #expect(
             recordedDeltas.withLock { $0 } == [
@@ -223,26 +166,32 @@ struct TintypeCoreTests {
                     stoppedRanges: nil,
                     stoppedPixelSize: nil,
                     startedRanges: [0..<30],
-                    startedPixelSize: 128
+                    startedPixelSize: 196
                 ),
                 RecordedDelta(
                     stoppedRanges: [0..<10],
-                    stoppedPixelSize: 128,
+                    stoppedPixelSize: 196,
                     startedRanges: [30..<45],
-                    startedPixelSize: 128
+                    startedPixelSize: 196
                 ),
                 RecordedDelta(
                     stoppedRanges: [10..<45],
-                    stoppedPixelSize: 128,
+                    stoppedPixelSize: 196,
                     startedRanges: [15..<25],
                     startedPixelSize: 256
+                ),
+                RecordedDelta(
+                    stoppedRanges: [15..<25],
+                    stoppedPixelSize: 256,
+                    startedRanges: nil,
+                    startedPixelSize: nil
                 ),
             ]
         )
 
         // Out-of-bounds thumbnail requests safely return nil without invoking loader
-        #expect(await source.loadThumbnail(at: -1, pixelSize: 128) == nil)
-        #expect(await source.loadThumbnail(at: 100, pixelSize: 128) == nil)
+        #expect(await source.loadThumbnail(at: -1, pixelSize: 196) == nil)
+        #expect(await source.loadThumbnail(at: 100, pixelSize: 196) == nil)
         #expect(await source.loadThumbnail(at: 0, pixelSize: 0) == nil)
     }
 }
