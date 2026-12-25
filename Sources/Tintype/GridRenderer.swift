@@ -28,21 +28,13 @@ final class GridRenderer {
         var padding: UInt32 = 0
     }
 
-    private struct PendingUpload {
-        let tile: ThumbnailRasterizer.StagingTile
-        let slice: Int
-    }
-
     // Metal's maximum 2D texture array slice count on Apple GPUs.
     private static let maxTextureArraySlices = 2048
     // Metal's 4 KB inline vertex byte limit for setVertexBytes.
-    private static let maxInlineVertexBytes = 4096
-    // Triple-buffered instance ring avoids overwriting a buffer still read by an in-flight drawable frame.
-    private static let inflightBufferSlotCount = 3
+    private static let maxInlineInstances = 4096 / MemoryLayout<CellInstance>.stride
     private static let quadTriangleStripVertexCount = 4
 
     let device: any MTLDevice
-    let tilePixelSize: Int
     let sliceCapacity: Int
     let colorPixelFormat: MTLPixelFormat
 
@@ -50,17 +42,11 @@ final class GridRenderer {
     private let pipelineState: any MTLRenderPipelineState
     private let textureArray: any MTLTexture
 
-    private var pendingUploads: [PendingUpload] = []
-    private var instanceBuffers: [(any MTLBuffer)?] = [nil, nil, nil]
-    private var nextInstanceBufferSlot = 0
-
     init(
         device: any MTLDevice,
-        tilePixelSize: Int = ThumbnailRasterizer.defaultTilePixelSize,
         sliceCapacity: Int = TextureSliceCache.defaultCapacity,
         colorPixelFormat: MTLPixelFormat = .bgra8Unorm
     ) throws {
-        precondition(tilePixelSize >= 1, "tilePixelSize must be positive")
         precondition(
             sliceCapacity >= 1 && sliceCapacity <= Self.maxTextureArraySlices,
             "sliceCapacity must be between 1 and 2048"
@@ -68,7 +54,6 @@ final class GridRenderer {
         assert(MemoryLayout<CellInstance>.stride == 24)
 
         self.device = device
-        self.tilePixelSize = tilePixelSize
         self.sliceCapacity = sliceCapacity
         self.colorPixelFormat = colorPixelFormat
 
@@ -94,11 +79,11 @@ final class GridRenderer {
         let textureDescriptor = MTLTextureDescriptor()
         textureDescriptor.textureType = .type2DArray
         textureDescriptor.pixelFormat = .bgra8Unorm
-        textureDescriptor.width = tilePixelSize
-        textureDescriptor.height = tilePixelSize
+        textureDescriptor.width = ThumbnailRasterizer.tilePixelSize
+        textureDescriptor.height = ThumbnailRasterizer.tilePixelSize
         textureDescriptor.arrayLength = sliceCapacity
         textureDescriptor.mipmapLevelCount = 1
-        textureDescriptor.storageMode = .private
+        textureDescriptor.storageMode = .shared
         textureDescriptor.usage = .shaderRead
         guard let textureArray = device.makeTexture(descriptor: textureDescriptor) else {
             throw RendererError.textureArrayCreationFailed
@@ -106,21 +91,26 @@ final class GridRenderer {
         self.textureArray = textureArray
     }
 
-    func enqueueUpload(_ tile: ThumbnailRasterizer.StagingTile, toSlice slice: Int) {
+    func uploadTile(_ bytes: [UInt8], toSlice slice: Int) {
         precondition(slice >= 0 && slice < sliceCapacity, "Texture array slice out of bounds")
-        precondition(
-            tile.tilePixelSize == tilePixelSize,
-            "StagingTile pixel size must match GridRenderer tilePixelSize"
+        precondition(bytes.count == ThumbnailRasterizer.bytesPerTile, "Tile byte count mismatch")
+        let region = MTLRegionMake2D(
+            0,
+            0,
+            ThumbnailRasterizer.tilePixelSize,
+            ThumbnailRasterizer.tilePixelSize
         )
-        if let existingIndex = pendingUploads.firstIndex(where: { $0.slice == slice }) {
-            pendingUploads[existingIndex] = PendingUpload(tile: tile, slice: slice)
-        } else {
-            pendingUploads.append(PendingUpload(tile: tile, slice: slice))
+        bytes.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return }
+            textureArray.replace(
+                region: region,
+                mipmapLevel: 0,
+                slice: slice,
+                withBytes: baseAddress,
+                bytesPerRow: ThumbnailRasterizer.bytesPerRow,
+                bytesPerImage: ThumbnailRasterizer.bytesPerTile
+            )
         }
-    }
-
-    func clearPendingUploads() {
-        pendingUploads.removeAll(keepingCapacity: true)
     }
 
     @discardableResult
@@ -138,8 +128,6 @@ final class GridRenderer {
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             return nil
         }
-
-        encodePendingUploads(into: commandBuffer)
 
         let colorAttachment = renderPassDescriptor.colorAttachments[0]
         colorAttachment?.loadAction = .clear
@@ -173,13 +161,22 @@ final class GridRenderer {
                     index: 1
                 )
 
-                if bindInstances(instances, on: renderEncoder) {
-                    renderEncoder.drawPrimitives(
-                        type: .triangleStrip,
-                        vertexStart: 0,
-                        vertexCount: Self.quadTriangleStripVertexCount,
-                        instanceCount: instances.count
-                    )
+                instances.withUnsafeBufferPointer { buffer in
+                    guard let baseAddress = buffer.baseAddress else { return }
+                    for start in stride(from: 0, to: buffer.count, by: Self.maxInlineInstances) {
+                        let count = min(Self.maxInlineInstances, buffer.count - start)
+                        renderEncoder.setVertexBytes(
+                            baseAddress + start,
+                            length: count * MemoryLayout<CellInstance>.stride,
+                            index: 0
+                        )
+                        renderEncoder.drawPrimitives(
+                            type: .triangleStrip,
+                            vertexStart: 0,
+                            vertexCount: Self.quadTriangleStripVertexCount,
+                            instanceCount: count
+                        )
+                    }
                 }
             }
             renderEncoder.endEncoding()
@@ -193,30 +190,6 @@ final class GridRenderer {
             commandBuffer.waitUntilCompleted()
         }
         return commandBuffer
-    }
-
-    private func encodePendingUploads(into commandBuffer: any MTLCommandBuffer) {
-        guard !pendingUploads.isEmpty else { return }
-        if let blitEncoder = commandBuffer.makeBlitCommandEncoder() {
-            let sourceSize = MTLSize(width: tilePixelSize, height: tilePixelSize, depth: 1)
-            let destinationOrigin = MTLOrigin(x: 0, y: 0, z: 0)
-            for upload in pendingUploads {
-                let bytesPerImage = upload.tile.bytesPerRow * tilePixelSize
-                blitEncoder.copy(
-                    from: upload.tile.buffer,
-                    sourceOffset: 0,
-                    sourceBytesPerRow: upload.tile.bytesPerRow,
-                    sourceBytesPerImage: bytesPerImage,
-                    sourceSize: sourceSize,
-                    to: textureArray,
-                    destinationSlice: upload.slice,
-                    destinationLevel: 0,
-                    destinationOrigin: destinationOrigin
-                )
-            }
-            blitEncoder.endEncoding()
-        }
-        pendingUploads.removeAll(keepingCapacity: true)
     }
 
     private func buildVisibleInstances(
@@ -264,41 +237,5 @@ final class GridRenderer {
             )
         }
         return instances
-    }
-
-    private func bindInstances(
-        _ instances: [CellInstance],
-        on renderEncoder: any MTLRenderCommandEncoder
-    ) -> Bool {
-        let byteCount = instances.count * MemoryLayout<CellInstance>.stride
-        if byteCount <= Self.maxInlineVertexBytes {
-            instances.withUnsafeBytes { rawBuffer in
-                if let baseAddress = rawBuffer.baseAddress {
-                    renderEncoder.setVertexBytes(baseAddress, length: byteCount, index: 0)
-                }
-            }
-            return true
-        }
-
-        let slot = nextInstanceBufferSlot
-        nextInstanceBufferSlot = (nextInstanceBufferSlot + 1) % Self.inflightBufferSlotCount
-        let existingLength = instanceBuffers[slot]?.length ?? 0
-        if existingLength < byteCount {
-            let grownLength = max(byteCount, max(existingLength, Self.maxInlineVertexBytes) * 2)
-            instanceBuffers[slot] = device.makeBuffer(
-                length: grownLength,
-                options: .storageModeShared
-            )
-        }
-        guard let instanceBuffer = instanceBuffers[slot] else {
-            return false
-        }
-        instances.withUnsafeBytes { rawBuffer in
-            if let baseAddress = rawBuffer.baseAddress {
-                instanceBuffer.contents().copyMemory(from: baseAddress, byteCount: byteCount)
-            }
-        }
-        renderEncoder.setVertexBuffer(instanceBuffer, offset: 0, index: 0)
-        return true
     }
 }

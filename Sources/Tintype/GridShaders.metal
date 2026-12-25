@@ -66,52 +66,39 @@ fragment float4 gridFragment(
 
         float2 localPoint = in.uv * in.cellSize;
         float antiAliasWidth = clamp(fwidth(localPoint.x), 0.25, 1.5);
-        float3 badgeBlue = float3(0.04, 0.52, 1.0);
 
-        if (in.cellSize >= 44.0) {
-            const float outerRadius = 11.0;
-            const float innerRadius = 9.5;
-            const float margin = 6.0;
-            float2 badgeCenter = float2(in.cellSize - margin - outerRadius);
-            float2 badgeOffset = localPoint - badgeCenter;
-            float radialDistance = length(badgeOffset);
+        const float outerRadius = 11.0;
+        const float innerRadius = 9.5;
+        const float margin = 6.0;
+        float2 badgeCenter = float2(in.cellSize - margin - outerRadius);
+        float2 badgeOffset = localPoint - badgeCenter;
+        float radialDistance = length(badgeOffset);
 
-            float outerAlpha = 1.0 - smoothstep(
-                outerRadius - antiAliasWidth * 0.5,
-                outerRadius + antiAliasWidth * 0.5,
+        float outerAlpha = 1.0 - smoothstep(
+            outerRadius - antiAliasWidth * 0.5,
+            outerRadius + antiAliasWidth * 0.5,
+            radialDistance
+        );
+        if (outerAlpha > 0.0) {
+            const float3 badgeBlue = float3(0.04, 0.52, 1.0);
+            float innerAlpha = 1.0 - smoothstep(
+                innerRadius - antiAliasWidth * 0.5,
+                innerRadius + antiAliasWidth * 0.5,
                 radialDistance
             );
-            if (outerAlpha > 0.0) {
-                float innerAlpha = 1.0 - smoothstep(
-                    innerRadius - antiAliasWidth * 0.5,
-                    innerRadius + antiAliasWidth * 0.5,
-                    radialDistance
-                );
-                float checkDistance = min(
-                    segmentDistance(badgeOffset, float2(-4.2, 0.3), float2(-1.2, 3.4)),
-                    segmentDistance(badgeOffset, float2(-1.2, 3.4), float2(4.5, -2.8))
-                );
-                float checkAlpha = 1.0 - smoothstep(
-                    1.1 - antiAliasWidth * 0.5,
-                    1.1 + antiAliasWidth * 0.5,
-                    checkDistance
-                );
+            float checkDistance = min(
+                segmentDistance(badgeOffset, float2(-4.2, 0.3), float2(-1.2, 3.4)),
+                segmentDistance(badgeOffset, float2(-1.2, 3.4), float2(4.5, -2.8))
+            );
+            float checkAlpha = 1.0 - smoothstep(
+                1.1 - antiAliasWidth * 0.5,
+                1.1 + antiAliasWidth * 0.5,
+                checkDistance
+            );
 
-                float3 badgeColor = mix(float3(1.0), badgeBlue, innerAlpha);
-                badgeColor = mix(badgeColor, float3(1.0), checkAlpha * innerAlpha);
-                color = mix(color, badgeColor, outerAlpha);
-            }
-        } else {
-            float edgeDistance = min(
-                min(localPoint.x, in.cellSize - localPoint.x),
-                min(localPoint.y, in.cellSize - localPoint.y)
-            );
-            float borderAlpha = 1.0 - smoothstep(
-                2.5 - antiAliasWidth * 0.5,
-                2.5 + antiAliasWidth * 0.5,
-                edgeDistance
-            );
-            color = mix(color, badgeBlue, borderAlpha);
+            float3 badgeColor = mix(float3(1.0), badgeBlue, innerAlpha);
+            badgeColor = mix(badgeColor, float3(1.0), checkAlpha * innerAlpha);
+            color = mix(color, badgeColor, outerAlpha);
         }
     }
 

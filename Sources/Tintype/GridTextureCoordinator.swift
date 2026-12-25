@@ -35,23 +35,12 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
         self.sliceCache = TextureSliceCache(capacity: renderer.sliceCapacity)
     }
 
-    var activeLoadCount: Int {
-        activeLoads.count
-    }
-
     func slice(for itemIndex: Int) -> Int? {
         sliceCache.slice(for: itemIndex)
     }
 
     func setSource(_ newSource: any PhotoSource<ID>) {
-        cancelAllLoads()
-        let stopDelta = preheatTracker.reset()
-        forwardPreheat(stopDelta, to: source)
-        sliceCache.reset()
-        renderer.clearPendingUploads()
-        failedIndices.removeAll()
-        visibleRange = 0..<0
-        preheatRange = 0..<0
+        purgeCache()
         source = newSource
     }
 
@@ -60,7 +49,6 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
         let stopDelta = preheatTracker.reset()
         forwardPreheat(stopDelta, to: source)
         sliceCache.reset()
-        renderer.clearPendingUploads()
         failedIndices.removeAll()
         visibleRange = 0..<0
         preheatRange = 0..<0
@@ -81,7 +69,7 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
 
         let delta = preheatTracker.update(
             window: preheatRange,
-            pixelSize: renderer.tilePixelSize,
+            pixelSize: ThumbnailRasterizer.tilePixelSize,
             itemCount: itemCount
         )
         forwardPreheat(delta, to: source)
@@ -134,21 +122,17 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
         nextTaskID &+= 1
         let taskID = nextTaskID
         let currentSource = source
-        let tilePixelSize = renderer.tilePixelSize
-        let device = renderer.device
 
         let task = Task { [weak self] in
-            let stagingTile = await ThumbnailRasterizer.loadAndRasterize(
+            let tileBytes = await ThumbnailRasterizer.loadAndRasterize(
                 from: currentSource,
-                index: index,
-                tilePixelSize: tilePixelSize,
-                device: device
+                index: index
             )
             self?.handleCompletedLoad(
                 index: index,
                 taskID: taskID,
                 wasCancelled: Task.isCancelled,
-                stagingTile: stagingTile
+                tileBytes: tileBytes
             )
         }
         activeLoads[index] = ActiveLoad(id: taskID, task: task)
@@ -158,15 +142,15 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
         index: Int,
         taskID: UInt64,
         wasCancelled: Bool,
-        stagingTile: ThumbnailRasterizer.StagingTile?
+        tileBytes: [UInt8]?
     ) {
         guard activeLoads[index]?.id == taskID else { return }
         activeLoads.removeValue(forKey: index)
 
         if !wasCancelled, preheatRange.contains(index) {
-            if let stagingTile {
+            if let tileBytes {
                 if let slice = sliceCache.acquireSlice(for: index, protectedIndices: visibleRange) {
-                    renderer.enqueueUpload(stagingTile, toSlice: slice)
+                    renderer.uploadTile(tileBytes, toSlice: slice)
                     onNeedsDisplay?()
                 }
             } else {
