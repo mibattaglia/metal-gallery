@@ -22,6 +22,9 @@ let package = Package(
     targets: [
         .target(
             name: "Tintype",
+            resources: [
+                .process("GridShaders.metal")
+            ],
             swiftSettings: swiftSettings
         ),
         .testTarget(
