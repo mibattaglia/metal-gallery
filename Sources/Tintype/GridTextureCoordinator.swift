@@ -12,9 +12,9 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
 
     let renderer: GridRenderer
     let maxConcurrentLoads: Int
-    private(set) var source: any PhotoSource<ID>
     var onNeedsDisplay: (() -> Void)?
 
+    private let source: any PhotoSource<ID>
     private var sliceCache: TextureSliceCache
     private var preheatTracker = PreheatWindowTracker()
     private var activeLoads: [Int: ActiveLoad] = [:]
@@ -37,11 +37,6 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
 
     func slice(for itemIndex: Int) -> Int? {
         sliceCache.slice(for: itemIndex)
-    }
-
-    func setSource(_ newSource: any PhotoSource<ID>) {
-        purgeCache()
-        source = newSource
     }
 
     func purgeCache() {
