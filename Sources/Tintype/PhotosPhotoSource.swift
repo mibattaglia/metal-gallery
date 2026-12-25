@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import Photos
-import os
 
 #if canImport(UIKit)
     import UIKit
@@ -14,12 +13,6 @@ public struct PhotosPhotoSource: PhotoSource {
     private struct Storage: @unchecked Sendable {
         let fetchResult: PHFetchResult<PHAsset>
         let imageManager: PHCachingImageManager
-    }
-
-    private struct PhotoRequestGate {
-        var continuation: CheckedContinuation<CGImage?, Never>?
-        var requestID: PHImageRequestID?
-        var isCancelled = false
     }
 
     private let storage: Storage
@@ -40,70 +33,30 @@ public struct PhotosPhotoSource: PhotoSource {
 
     public func loadThumbnail(at index: Int, pixelSize: Int) async -> CGImage? {
         guard index >= 0, index < count, pixelSize > 0, !Task.isCancelled else { return nil }
-        let asset = storage.fetchResult.object(at: index)
-        let targetSize = CGSize(width: pixelSize, height: pixelSize)
-        let options = Self.makeImageRequestOptions()
-        let gate = OSAllocatedUnfairLock(initialState: PhotoRequestGate())
-        let storage = self.storage
-
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let alreadyCancelled = gate.withLock { state -> Bool in
-                    if state.isCancelled {
-                        return true
-                    }
-                    state.continuation = continuation
-                    return false
-                }
-
-                if alreadyCancelled {
-                    continuation.resume(returning: nil)
-                    return
-                }
-
-                let requestID = storage.imageManager.requestImage(
-                    for: asset,
-                    targetSize: targetSize,
-                    contentMode: .aspectFill,
-                    options: options
-                ) { image, info in
-                    if let isDegraded = info?[PHImageResultIsDegradedKey] as? Bool, isDegraded {
-                        return
-                    }
-                    let cgImage = Self.extractCGImage(from: image)
-                    let pending = gate.withLock { state -> CheckedContinuation<CGImage?, Never>? in
-                        let current = state.continuation
-                        state.continuation = nil
-                        return current
-                    }
-                    pending?.resume(returning: cgImage)
-                }
-
-                let cancelNow = gate.withLock { state -> Bool in
-                    if state.isCancelled {
-                        return true
-                    }
-                    state.requestID = requestID
-                    return false
-                }
-
-                if cancelNow {
-                    storage.imageManager.cancelImageRequest(requestID)
-                }
+        let (stream, continuation) = AsyncStream<CGImage?>.makeStream(
+            bufferingPolicy: .bufferingNewest(1)
+        )
+        let requestID = storage.imageManager.requestImage(
+            for: storage.fetchResult.object(at: index),
+            targetSize: CGSize(width: pixelSize, height: pixelSize),
+            contentMode: .aspectFill,
+            options: Self.makeImageRequestOptions()
+        ) { image, info in
+            if info?[PHImageResultIsDegradedKey] as? Bool == true {
+                return
             }
-        } onCancel: {
-            let (pendingContinuation, requestID) = gate.withLock {
-                state -> (CheckedContinuation<CGImage?, Never>?, PHImageRequestID?) in
-                state.isCancelled = true
-                let current = state.continuation
-                state.continuation = nil
-                return (current, state.requestID)
-            }
-            if let requestID {
+            continuation.yield(Self.extractCGImage(from: image))
+            continuation.finish()
+        }
+        continuation.onTermination = { [storage] termination in
+            if case .cancelled = termination {
                 storage.imageManager.cancelImageRequest(requestID)
             }
-            pendingContinuation?.resume(returning: nil)
         }
+        for await image in stream {
+            return image
+        }
+        return nil
     }
 
     private static func makeImageRequestOptions() -> PHImageRequestOptions {
