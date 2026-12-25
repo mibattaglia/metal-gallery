@@ -8,11 +8,15 @@ import Photos
     import AppKit
 #endif
 
-public struct PhotosPhotoSource: PhotoSource {
+public struct PhotosPhotoSource: PhotoSource, Equatable {
     // PHFetchResult is an immutable snapshot and PHCachingImageManager is thread-safe for concurrent requests.
-    private struct Storage: @unchecked Sendable {
+    private struct Storage: @unchecked Sendable, Equatable {
         let fetchResult: PHFetchResult<PHAsset>
         let imageManager: PHCachingImageManager
+
+        static func == (lhs: Storage, rhs: Storage) -> Bool {
+            lhs.fetchResult === rhs.fetchResult && lhs.imageManager === rhs.imageManager
+        }
     }
 
     private let storage: Storage
