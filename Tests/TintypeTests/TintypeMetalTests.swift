@@ -423,7 +423,7 @@ struct TintypeMetalTests {
                     continuation.resume()
                 }
             }
-            coordinator.updateViewport(layout: layout, viewportHeight: 200, displayScale: 1)
+            coordinator.updateViewport(layout: layout, viewportHeight: 200)
         }
 
         _ = try #require(
@@ -563,7 +563,7 @@ struct TintypeMetalTests {
             contentOffsetY: 200
         )
 
-        coordinator.updateViewport(layout: scrolledLayout, viewportHeight: 100, displayScale: 2)
+        coordinator.updateViewport(layout: scrolledLayout, viewportHeight: 100)
         #expect(coordinator.activeLoadCount == 2)
 
         await gatedSource.waitForArrivals(count: 2)
@@ -604,7 +604,7 @@ struct TintypeMetalTests {
         #expect(coordinator.slice(for: 5) == nil)
 
         // Updating viewport again restarts preheating, and setSource forwards stop delta to the old source.
-        coordinator.updateViewport(layout: scrolledLayout, viewportHeight: 100, displayScale: 2)
+        coordinator.updateViewport(layout: scrolledLayout, viewportHeight: 100)
         await gatedSource.waitForArrivals(count: 6)
 
         let replacementSource = SyntheticImagePhotoSource(images: [thumbnail, nil])
@@ -647,7 +647,7 @@ struct TintypeMetalTests {
                     continuation.resume()
                 }
             }
-            coordinator.updateViewport(layout: twoItemLayout, viewportHeight: 100, displayScale: 1)
+            coordinator.updateViewport(layout: twoItemLayout, viewportHeight: 100)
         }
         #expect(coordinator.slice(for: 0) != nil)
         #expect(coordinator.slice(for: 1) == nil)

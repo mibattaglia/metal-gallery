@@ -7,8 +7,8 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
         let task: Task<Void, Never>
     }
 
-    static var defaultMaxConcurrentLoads: Int { 6 }
-    private static var preheatOverscanRows: Int { 4 }
+    nonisolated private static var defaultMaxConcurrentLoads: Int { 6 }
+    nonisolated private static var preheatOverscanRows: Int { 4 }
 
     let renderer: GridRenderer
     let maxConcurrentLoads: Int
@@ -26,7 +26,7 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
     init(
         source: any PhotoSource<ID>,
         renderer: GridRenderer,
-        maxConcurrentLoads: Int = 6
+        maxConcurrentLoads: Int = GridTextureCoordinator.defaultMaxConcurrentLoads
     ) {
         precondition(maxConcurrentLoads >= 1, "maxConcurrentLoads must be positive")
         self.source = source
@@ -68,10 +68,8 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
 
     func updateViewport(
         layout: GridLayout,
-        viewportHeight: CGFloat,
-        displayScale: CGFloat = 1
+        viewportHeight: CGFloat
     ) {
-        _ = displayScale
         let itemCount = min(layout.itemCount, source.count)
         let rawVisible = layout.visibleIndexRange(viewportHeight: viewportHeight, overscanRows: 0)
         let rawPreheat = layout.visibleIndexRange(
