@@ -7,15 +7,6 @@
         private static var autoScrollEdgeZoneHeight: CGFloat { 56 }
         private static var maxAutoScrollSpeed: CGFloat { 720 }
 
-        public var source: any PhotoSource<ID> {
-            didSet {
-                guard !isSamePhotoSource(oldValue, source) else { return }
-                endDragSelect()
-                coordinator?.setSource(source)
-                refreshViewport()
-            }
-        }
-
         public var isMultiSelectEnabled = false {
             didSet {
                 guard isMultiSelectEnabled != oldValue else { return }
@@ -39,6 +30,7 @@
         let scrollView = UIScrollView()
         private(set) var coordinator: GridTextureCoordinator<ID>?
 
+        private let source: any PhotoSource<ID>
         private let interactionDelegate = GridInteractionDelegate()
         private let dragPanGesture = UIPanGestureRecognizer()
         private var metalView: MTKView?
@@ -352,19 +344,5 @@
         @objc private func handleForegroundNotification() {
             refreshViewport()
         }
-    }
-
-    extension Equatable {
-        fileprivate func isEqual(to other: Any) -> Bool {
-            (other as? Self) == self
-        }
-    }
-
-    private func isSamePhotoSource<ID>(_ lhs: any PhotoSource<ID>, _ rhs: any PhotoSource<ID>) -> Bool {
-        if let equatable = lhs as? any Equatable {
-            return equatable.isEqual(to: rhs)
-        }
-        return type(of: lhs) is AnyClass && type(of: rhs) is AnyClass
-            && (lhs as AnyObject) === (rhs as AnyObject)
     }
 #endif

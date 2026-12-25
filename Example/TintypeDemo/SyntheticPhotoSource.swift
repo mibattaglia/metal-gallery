@@ -1,7 +1,7 @@
 import CoreGraphics
 import Tintype
 
-struct SyntheticPhotoSource: PhotoSource, Equatable {
+struct SyntheticPhotoSource: PhotoSource {
     private static let palette: [(background: (CGFloat, CGFloat, CGFloat), accent: (CGFloat, CGFloat, CGFloat))] = [
         ((0.11, 0.19, 0.31), (0.93, 0.62, 0.27)),
         ((0.15, 0.31, 0.27), (0.87, 0.91, 0.78)),

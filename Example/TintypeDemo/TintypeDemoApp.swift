@@ -40,6 +40,7 @@ private struct TintypeDemoRootView: View {
                     selectedIDs: $selectedIDs,
                     onTap: recordTap
                 )
+                .id("\(sourceMode.rawValue)-\(librarySource != nil)")
             }
             .tabItem {
                 Label("UIKit", systemImage: "uiwindow.split.2x1")

@@ -8,7 +8,7 @@
     @Suite("Tintype UIKit Grid View")
     @MainActor
     struct TintypeGridViewTests {
-        private struct StubPhotoSource: PhotoSource, Equatable {
+        private struct StubPhotoSource: PhotoSource {
             private static let thumbnail: CGImage? = UIGraphicsImageRenderer(
                 size: CGSize(width: 2, height: 2)
             ).image { context in
@@ -126,32 +126,30 @@
             view.handleDragSelect(state: .ended, at: CGPoint(x: 350, y: 5))
         }
 
-        @Test("Equal PhotoSource reassignment preserves cached slices while changed source or memory warning purges")
-        func photoSourceReassignmentAndCacheLifecycle() async throws {
-            let view = TintypeGridView(
-                source: StubPhotoSource(count: 10),
-                frame: CGRect(x: 0, y: 0, width: 400, height: 250)
-            )
-            view.layoutIfNeeded()
+        @Test("Memory warning notification purges resident texture slices")
+        func memoryWarningPurgesCachedSlices() async throws {
+            let view = TintypeGridView(source: StubPhotoSource(count: 4))
             let coordinator = try #require(view.coordinator)
+            let previousOnNeedsDisplay = coordinator.onNeedsDisplay
 
-            for _ in 0..<200 where coordinator.slice(for: 0) == nil {
-                try await Task.sleep(for: .milliseconds(5))
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                var resumed = false
+                coordinator.onNeedsDisplay = { [weak coordinator] in
+                    previousOnNeedsDisplay?()
+                    guard !resumed, coordinator?.slice(for: 0) != nil else { return }
+                    resumed = true
+                    coordinator?.onNeedsDisplay = previousOnNeedsDisplay
+                    continuation.resume()
+                }
+                view.frame = CGRect(x: 0, y: 0, width: 400, height: 250)
+                view.layoutIfNeeded()
             }
-            let residentSlice = try #require(coordinator.slice(for: 0))
 
-            view.source = StubPhotoSource(count: 10)
-            #expect(coordinator.slice(for: 0) == residentSlice)
-
-            view.source = StubPhotoSource(count: 4)
-            #expect(coordinator.slice(for: 0) == nil)
-            #expect(view.scrollView.contentSize == CGSize(width: 400, height: 100))
-
-            for _ in 0..<200 where coordinator.slice(for: 0) == nil {
-                try await Task.sleep(for: .milliseconds(5))
-            }
             #expect(coordinator.slice(for: 0) != nil)
-            NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            NotificationCenter.default.post(
+                name: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil
+            )
             #expect(coordinator.slice(for: 0) == nil)
         }
     }

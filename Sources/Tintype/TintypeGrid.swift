@@ -32,7 +32,6 @@
         }
 
         public func updateUIView(_ uiView: TintypeGridView<Source.ID>, context: Context) {
-            uiView.source = source
             configure(uiView)
         }
 

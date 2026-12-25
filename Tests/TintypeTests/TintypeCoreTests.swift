@@ -220,17 +220,8 @@ struct TintypeCoreTests {
         }
 
         let emptyFetchResult = PHFetchResult<PHAsset>()
-        let manager = PHCachingImageManager()
         #expect(countGeneric(.photos(emptyFetchResult)) == 0)
         #expect(countExistential(.photos(emptyFetchResult)) == 0)
-        #expect(
-            PhotosPhotoSource(fetchResult: emptyFetchResult, imageManager: manager)
-                == PhotosPhotoSource(fetchResult: emptyFetchResult, imageManager: manager)
-        )
-        #expect(
-            PhotosPhotoSource(fetchResult: emptyFetchResult, imageManager: manager)
-                != PhotosPhotoSource(fetchResult: PHFetchResult<PHAsset>(), imageManager: manager)
-        )
 
         let existential: any PhotoSource<String> = .photos(emptyFetchResult)
         #expect(await existential.loadThumbnail(at: -1, pixelSize: 196) == nil)

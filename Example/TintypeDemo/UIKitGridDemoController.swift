@@ -20,13 +20,11 @@ final class UIKitGridDemoController: UIViewController {
     }
 
     func apply(
-        source: any PhotoSource<String>,
         isMultiSelectEnabled: Bool,
         selectedIDs: Set<String>,
         onTap: @escaping (Int, String) -> Void,
         onSelectionChange: @escaping (Set<String>) -> Void
     ) {
-        gridView.source = source
         gridView.isMultiSelectEnabled = isMultiSelectEnabled
         gridView.selectedIDs = selectedIDs
         gridView.onTap = onTap
@@ -53,7 +51,6 @@ struct UIKitGridDemoView: UIViewControllerRepresentable {
     private func configure(_ controller: UIKitGridDemoController) {
         let selection = $selectedIDs
         controller.apply(
-            source: source,
             isMultiSelectEnabled: isMultiSelectEnabled,
             selectedIDs: selection.wrappedValue,
             onTap: onTap,
