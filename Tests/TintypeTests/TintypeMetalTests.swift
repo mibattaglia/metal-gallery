@@ -176,25 +176,30 @@ struct TintypeMetalTests {
                 && abs(Int(p[2]) - b) <= tol && p[3] == 255
         }
 
+        func waitForAllSlices() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                var resumed = false
+                coordinator.onNeedsDisplay = { [weak coordinator] in
+                    guard !resumed, let coordinator else { return }
+                    if (0..<source.count).allSatisfy({ coordinator.slice(forItemAt: $0) != nil }) {
+                        resumed = true
+                        coordinator.onNeedsDisplay = nil
+                        continuation.resume()
+                    }
+                }
+                coordinator.updateViewport(layout: layout, viewportHeight: 200)
+            }
+        }
+
         // Unloaded cells render neutral gray placeholder; trailing empty slots on partial row render clearColor.
+        #expect(renderer.hasAllocatedTexture)
         _ = draw({ _ in false }, nil)
         #expect(isNear(50, 50, 41, 41, 46))
         #expect(isNear(150, 150, 41, 41, 46))
         #expect(isNear(250, 150, 5, 10, 20))
         #expect(isNear(350, 150, 5, 10, 20))
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            var resumed = false
-            coordinator.onNeedsDisplay = { [weak coordinator] in
-                guard !resumed, let coordinator else { return }
-                if (0..<source.count).allSatisfy({ coordinator.slice(forItemAt: $0) != nil }) {
-                    resumed = true
-                    coordinator.onNeedsDisplay = nil
-                    continuation.resume()
-                }
-            }
-            coordinator.updateViewport(layout: layout, viewportHeight: 200)
-        }
+        await waitForAllSlices()
 
         _ = draw({ $0 == 0 }, 5)
 
@@ -216,7 +221,28 @@ struct TintypeMetalTests {
 
         coordinator.purgeCache()
         #expect(coordinator.slice(forItemAt: 0) == nil)
+        #expect(!renderer.hasAllocatedTexture)
+
+        await waitForAllSlices()
+        #expect(renderer.hasAllocatedTexture)
         _ = draw({ _ in false }, nil)
+        #expect(isNear(50, 50, 255, 0, 0))
+        #expect(isNear(150, 50, 0, 255, 0))
+        #expect(isNear(250, 50, 0, 0, 255))
+
+        // Non-blocking render immediately followed by purge drains in-flight GPU work before setPurgeableState(.empty).
+        _ = renderer.render(
+            layout: layout,
+            viewportSize: CGSize(width: 400, height: 200),
+            sliceForItem: { coordinator.slice(forItemAt: $0) },
+            clearColor: clearColor,
+            into: pass,
+            waitUntilCompleted: false
+        )
+        coordinator.purgeCache()
+        #expect(!renderer.hasAllocatedTexture)
+        _ = draw({ _ in false }, nil)
+        #expect(renderer.hasAllocatedTexture)
         #expect(isNear(50, 50, 41, 41, 46))
     }
 

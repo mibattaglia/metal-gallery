@@ -40,7 +40,10 @@ final class GridRenderer {
 
     private let commandQueue: any MTLCommandQueue
     private let pipelineState: any MTLRenderPipelineState
-    private let textureArray: any MTLTexture
+    private var textureArray: (any MTLTexture)?
+    private weak var lastRenderCommandBuffer: (any MTLCommandBuffer)?
+
+    var hasAllocatedTexture: Bool { textureArray != nil }
 
     init(
         device: any MTLDevice,
@@ -75,25 +78,21 @@ final class GridRenderer {
         pipelineDescriptor.fragmentFunction = fragmentFunction
         pipelineDescriptor.colorAttachments[0].pixelFormat = colorPixelFormat
         self.pipelineState = try device.makeRenderPipelineState(descriptor: pipelineDescriptor)
+        self.textureArray = try makeTextureArray()
+    }
 
-        let textureDescriptor = MTLTextureDescriptor()
-        textureDescriptor.textureType = .type2DArray
-        textureDescriptor.pixelFormat = .bgra8Unorm
-        textureDescriptor.width = ThumbnailRasterizer.tilePixelSize
-        textureDescriptor.height = ThumbnailRasterizer.tilePixelSize
-        textureDescriptor.arrayLength = sliceCapacity
-        textureDescriptor.mipmapLevelCount = 1
-        textureDescriptor.storageMode = .shared
-        textureDescriptor.usage = .shaderRead
-        guard let textureArray = device.makeTexture(descriptor: textureDescriptor) else {
-            throw RendererError.textureArrayCreationFailed
-        }
-        self.textureArray = textureArray
+    func releaseTexture() {
+        // Metal forbids marking a texture purgeable while a committed command buffer still references it.
+        lastRenderCommandBuffer?.waitUntilCompleted()
+        lastRenderCommandBuffer = nil
+        _ = textureArray?.setPurgeableState(.empty)
+        textureArray = nil
     }
 
     func uploadTile(_ bytes: [UInt8], toSlice slice: Int) {
         precondition(slice >= 0 && slice < sliceCapacity, "Texture array slice out of bounds")
         precondition(bytes.count == ThumbnailRasterizer.bytesPerTile, "Tile byte count mismatch")
+        guard let texture = ensureTextureArray() else { return }
         let region = MTLRegionMake2D(
             0,
             0,
@@ -102,7 +101,7 @@ final class GridRenderer {
         )
         bytes.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return }
-            textureArray.replace(
+            texture.replace(
                 region: region,
                 mipmapLevel: 0,
                 slice: slice,
@@ -145,9 +144,11 @@ final class GridRenderer {
         if let renderEncoder = commandBuffer.makeRenderCommandEncoder(
             descriptor: renderPassDescriptor
         ) {
-            if !instances.isEmpty, viewportSize.width > 0, viewportSize.height > 0 {
+            if !instances.isEmpty, viewportSize.width > 0, viewportSize.height > 0,
+                let texture = ensureTextureArray()
+            {
                 renderEncoder.setRenderPipelineState(pipelineState)
-                renderEncoder.setFragmentTexture(textureArray, index: 0)
+                renderEncoder.setFragmentTexture(texture, index: 0)
 
                 var uniforms = ViewportUniforms(
                     viewportSize: SIMD2<Float>(
@@ -188,6 +189,9 @@ final class GridRenderer {
         commandBuffer.commit()
         if waitUntilCompleted {
             commandBuffer.waitUntilCompleted()
+            lastRenderCommandBuffer = nil
+        } else {
+            lastRenderCommandBuffer = commandBuffer
         }
         return commandBuffer
     }
@@ -237,5 +241,32 @@ final class GridRenderer {
             )
         }
         return instances
+    }
+
+    private func makeTextureArray() throws -> any MTLTexture {
+        let textureDescriptor = MTLTextureDescriptor()
+        textureDescriptor.textureType = .type2DArray
+        textureDescriptor.pixelFormat = .bgra8Unorm
+        textureDescriptor.width = ThumbnailRasterizer.tilePixelSize
+        textureDescriptor.height = ThumbnailRasterizer.tilePixelSize
+        textureDescriptor.arrayLength = sliceCapacity
+        textureDescriptor.mipmapLevelCount = 1
+        textureDescriptor.storageMode = .shared
+        textureDescriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: textureDescriptor) else {
+            throw RendererError.textureArrayCreationFailed
+        }
+        return texture
+    }
+
+    private func ensureTextureArray() -> (any MTLTexture)? {
+        if let textureArray {
+            return textureArray
+        }
+        guard let texture = try? makeTextureArray() else {
+            return nil
+        }
+        textureArray = texture
+        return texture
     }
 }

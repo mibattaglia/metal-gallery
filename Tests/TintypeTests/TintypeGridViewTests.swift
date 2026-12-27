@@ -22,7 +22,7 @@
         func makeChangeStream() -> AsyncStream<PhotoSourceChange<String>> { stream }
     }
 
-    @Suite("Tintype UIKit Grid View")
+    @Suite("Tintype UIKit Grid View", .serialized)
     @MainActor
     struct TintypeGridViewTests {
         private struct StubPhotoSource: PhotoSource {
@@ -143,12 +143,11 @@
             view.handleDragSelect(state: .ended, at: CGPoint(x: 350, y: 5))
         }
 
-        @Test("Memory warning notification purges resident texture slices")
-        func memoryWarningPurgesCachedSlices() async throws {
-            let view = TintypeGridView(source: StubPhotoSource(count: 4))
-            let coordinator = try #require(view.coordinator)
+        private func waitForSliceZero(
+            on coordinator: GridTextureCoordinator<String>,
+            trigger: () -> Void
+        ) async {
             let previousOnNeedsDisplay = coordinator.onNeedsDisplay
-
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 var resumed = false
                 coordinator.onNeedsDisplay = { [weak coordinator] in
@@ -158,16 +157,77 @@
                     coordinator?.onNeedsDisplay = previousOnNeedsDisplay
                     continuation.resume()
                 }
+                trigger()
+            }
+        }
+
+        @Test("Memory warning purges off-window texture and reloads active mounted grid")
+        func memoryWarningPurgesCachedSlices() async throws {
+            let view = TintypeGridView(source: StubPhotoSource(count: 4))
+            let coordinator = try #require(view.coordinator)
+
+            await waitForSliceZero(on: coordinator) {
                 view.frame = CGRect(x: 0, y: 0, width: 400, height: 250)
                 view.layoutIfNeeded()
             }
 
             #expect(coordinator.slice(forItemAt: 0) != nil)
+            #expect(coordinator.renderer.hasAllocatedTexture)
             NotificationCenter.default.post(
                 name: UIApplication.didReceiveMemoryWarningNotification,
                 object: nil
             )
             #expect(coordinator.slice(forItemAt: 0) == nil)
+            #expect(!coordinator.renderer.hasAllocatedTexture)
+
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 250))
+            await waitForSliceZero(on: coordinator) {
+                window.addSubview(view)
+            }
+            #expect(coordinator.slice(forItemAt: 0) != nil)
+            #expect(coordinator.renderer.hasAllocatedTexture)
+
+            await waitForSliceZero(on: coordinator) {
+                NotificationCenter.default.post(
+                    name: UIApplication.didReceiveMemoryWarningNotification,
+                    object: nil
+                )
+                #expect(coordinator.slice(forItemAt: 0) == nil)
+                #expect(!coordinator.renderer.hasAllocatedTexture)
+            }
+            #expect(coordinator.slice(forItemAt: 0) != nil)
+            #expect(coordinator.renderer.hasAllocatedTexture)
+            view.removeFromSuperview()
+        }
+
+        @Test("Backgrounding releases GPU texture and foregrounding reloads visible slices")
+        func backgroundPurgesTextureAndForegroundReloads() async throws {
+            let view = TintypeGridView(source: StubPhotoSource(count: 4))
+            let coordinator = try #require(view.coordinator)
+
+            await waitForSliceZero(on: coordinator) {
+                view.frame = CGRect(x: 0, y: 0, width: 400, height: 250)
+                view.layoutIfNeeded()
+            }
+
+            #expect(coordinator.slice(forItemAt: 0) != nil)
+            #expect(coordinator.renderer.hasAllocatedTexture)
+
+            NotificationCenter.default.post(
+                name: UIApplication.didEnterBackgroundNotification,
+                object: nil
+            )
+            #expect(coordinator.slice(forItemAt: 0) == nil)
+            #expect(!coordinator.renderer.hasAllocatedTexture)
+
+            await waitForSliceZero(on: coordinator) {
+                NotificationCenter.default.post(
+                    name: UIApplication.willEnterForegroundNotification,
+                    object: nil
+                )
+            }
+            #expect(coordinator.slice(forItemAt: 0) != nil)
+            #expect(coordinator.renderer.hasAllocatedTexture)
         }
 
         @Test(

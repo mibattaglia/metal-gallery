@@ -99,17 +99,18 @@
             }
 
             let center = NotificationCenter.default
-            for name in [
-                UIApplication.didReceiveMemoryWarningNotification,
-                UIApplication.didEnterBackgroundNotification,
-            ] {
-                center.addObserver(
-                    self,
-                    selector: #selector(handleCachePurgeNotification),
-                    name: name,
-                    object: nil
-                )
-            }
+            center.addObserver(
+                self,
+                selector: #selector(handleDidEnterBackgroundNotification),
+                name: UIApplication.didEnterBackgroundNotification,
+                object: nil
+            )
+            center.addObserver(
+                self,
+                selector: #selector(handleMemoryWarningNotification),
+                name: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil
+            )
             center.addObserver(
                 self,
                 selector: #selector(handleForegroundNotification),
@@ -377,8 +378,15 @@
             handleDragSelect(state: recognizer.state, at: recognizer.location(in: self))
         }
 
-        @objc private func handleCachePurgeNotification() {
+        @objc private func handleDidEnterBackgroundNotification() {
             coordinator?.purgeCache()
+        }
+
+        @objc private func handleMemoryWarningNotification() {
+            coordinator?.purgeCache()
+            if window != nil && UIApplication.shared.applicationState != .background {
+                refreshViewport()
+            }
         }
 
         @objc private func handleForegroundNotification() {

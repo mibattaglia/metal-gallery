@@ -78,6 +78,7 @@ final class GridTextureCoordinator<ID: Hashable & Sendable> {
         let stopDelta = preheatTracker.reset()
         forwardPreheat(stopDelta, to: source)
         sliceCache.reset()
+        renderer.releaseTexture()
         failedIDs.removeAll()
         visibleRange = 0..<0
         preheatRange = 0..<0
