@@ -59,11 +59,62 @@ gallery.onSelectionChange = { selectedIDs in print("Selected \(selectedIDs.count
 view.addSubview(gallery)
 ```
 
-### Custom Albums & Sources
+## Creating Photo Sources
 
-Need something other than the default photo library?
-- **Specific album or query:** pass any `PHFetchResult<PHAsset>` to `Gallery(albumFetchResult)` or `GalleryView(albumFetchResult)`.
-- **Files, URLs, or synthetic data:** conform your own type to `PhotoSource` (`count`, `id(at:)`, and `loadThumbnail(at:pixelSize:)`) and pass it to `Gallery(source: customSource)` or `GalleryView(source: customSource)`.
+### PhotoKit Albums & Filtered Queries
+
+`Gallery()` and `GalleryView()` default to all photos sorted newest-first. For a specific album or filtered query, pass any `PHFetchResult<PHAsset>` directly—or use `.photos(_:imageManager:)` to share a `PHCachingImageManager` with a detail viewer:
+
+```swift
+import MetalGallery
+import Photos
+
+let options = PHFetchOptions()
+options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+
+if let album = PHAssetCollection.fetchAssetCollections(
+    with: .smartAlbum, subtype: .smartAlbumFavorites, options: nil
+).firstObject {
+    let favorites = PHAsset.fetchAssets(in: album, options: options)
+    let swiftUIGallery = Gallery(favorites)
+    let uiKitGallery = GalleryView(favorites)
+
+    let sharedManager = PHCachingImageManager()
+    let sharedGallery = Gallery(source: .photos(favorites, imageManager: sharedManager))
+}
+```
+
+### Custom `PhotoSource` (Files, URLs, or Synthetic Data)
+
+Conform any `Sendable` type to `PhotoSource` by implementing `count`, `id(at:)`, and `loadThumbnail(at:pixelSize:)`:
+
+```swift
+import Foundation
+import ImageIO
+import MetalGallery
+
+struct DiskPhotoSource: PhotoSource {
+    let fileURLs: [URL]
+    var count: Int { fileURLs.count }
+    func id(at index: Int) -> URL { fileURLs[index] }
+
+    func loadThumbnail(at index: Int, pixelSize: Int) async -> CGImage? {
+        guard fileURLs.indices.contains(index), pixelSize > 0,
+            let source = CGImageSourceCreateWithURL(fileURLs[index] as CFURL, nil)
+        else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixelSize,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
+
+let gallery = Gallery(source: DiskPhotoSource(fileURLs: urls))
+```
 
 ## Demo App & Contributing
 
