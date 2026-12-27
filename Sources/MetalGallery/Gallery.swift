@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+    import Photos
     import SwiftUI
     import UIKit
 
@@ -46,6 +47,16 @@
             } else {
                 uiView.onSelectionChange = nil
             }
+        }
+    }
+
+    extension Gallery where Source == PhotosPhotoSource {
+        public init() {
+            self.init(source: .photos())
+        }
+
+        public init(_ fetchResult: PHFetchResult<PHAsset>) {
+            self.init(source: .photos(fetchResult))
         }
     }
 #endif

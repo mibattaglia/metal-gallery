@@ -1,5 +1,7 @@
 #if canImport(UIKit)
     import CoreGraphics
+    import Photos
+    import SwiftUI
     import Testing
     import UIKit
 
@@ -252,6 +254,33 @@
             #expect(selectionHistory.last == [])
             #expect(view.scrollView.contentSize == CGSize(width: 400, height: 100))
             #expect(view.scrollView.contentOffset.y == 0)
+        }
+
+        @Test("Zero-config Gallery and GalleryView convenience initializers infer PhotoKit types without blocking")
+        func zeroConfigConvenienceInitializers() {
+            let emptyFetchResult = PHFetchResult<PHAsset>()
+
+            let defaultGallery: Gallery<PhotosPhotoSource> = Gallery()
+            let fetchResultGallery: Gallery<PhotosPhotoSource> = Gallery(emptyFetchResult)
+            _ = (defaultGallery, fetchResultGallery)
+
+            let defaultView = GalleryView()
+            let typedDefaultView: GalleryView<String> = defaultView
+            let framedDefaultView: GalleryView<String> = GalleryView(
+                frame: CGRect(x: 0, y: 0, width: 320, height: 240)
+            )
+            let fetchResultView = GalleryView(emptyFetchResult)
+            let typedFetchResultView: GalleryView<String> = fetchResultView
+            let framedFetchResultView: GalleryView<String> = GalleryView(
+                emptyFetchResult,
+                frame: CGRect(x: 0, y: 0, width: 320, height: 240)
+            )
+
+            framedDefaultView.layoutIfNeeded()
+            framedFetchResultView.layoutIfNeeded()
+            #expect(typedDefaultView.selectedIDs.isEmpty)
+            #expect(typedFetchResultView.selectedIDs.isEmpty)
+            #expect(framedFetchResultView.scrollView.contentSize == CGSize(width: 320, height: 0))
         }
     }
 #endif

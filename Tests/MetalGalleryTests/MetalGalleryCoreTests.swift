@@ -220,8 +220,31 @@ struct MetalGalleryCoreTests {
         }
 
         let emptyFetchResult = PHFetchResult<PHAsset>()
+        #expect(countGeneric(.photos()) >= 0)
+        #expect(countExistential(.photos()) >= 0)
         #expect(countGeneric(.photos(emptyFetchResult)) == 0)
         #expect(countExistential(.photos(emptyFetchResult)) == 0)
+
+        let defaultExistential: any PhotoSource<String> = .photos()
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status != .authorized && status != .limited {
+            #expect(defaultExistential.count == 0)
+        }
+        #expect(await defaultExistential.loadThumbnail(at: -1, pixelSize: 196) == nil)
+        #expect(await defaultExistential.loadThumbnail(at: defaultExistential.count, pixelSize: 196) == nil)
+
+        let uninitialized = PhotosPhotoSource(fetchResult: nil, requestsAuthorizationIfNeeded: false)
+        #expect(uninitialized.count == 0)
+        #expect(await uninitialized.loadThumbnail(at: 0, pixelSize: 196) == nil)
+        var preheatTracker = PreheatWindowTracker()
+        uninitialized.applyPreheat(
+            preheatTracker.update(window: 0..<4, pixelSize: 196, itemCount: 4)
+        )
+        var yieldedChanges = 0
+        for await _ in uninitialized.makeChangeStream() {
+            yieldedChanges += 1
+        }
+        #expect(yieldedChanges == 0)
 
         let existential: any PhotoSource<String> = .photos(emptyFetchResult)
         #expect(await existential.loadThumbnail(at: -1, pixelSize: 196) == nil)
