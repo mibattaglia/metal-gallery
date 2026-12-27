@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import Photos
-import os
 
 #if canImport(UIKit)
     import UIKit
@@ -181,131 +180,92 @@ extension PhotoSource where Self == PhotosPhotoSource {
 }
 
 extension PhotosPhotoSource: ObservingPhotoSource {
-    private struct AuthorizationStreamState {
-        var observer: LibraryChangeObserver?
-        var isTerminated = false
-    }
-
-    private final class LibraryChangeObserver: NSObject, PHPhotoLibraryChangeObserver, Sendable {
-        private let latestFetchResult: OSAllocatedUnfairLock<PHFetchResult<PHAsset>>
-        private let storage: Storage
-        private let continuation: AsyncStream<PhotoSourceChange<String>>.Continuation
-
-        init(
-            fetchResult: PHFetchResult<PHAsset>,
-            storage: Storage,
-            continuation: AsyncStream<PhotoSourceChange<String>>.Continuation
-        ) {
-            self.latestFetchResult = OSAllocatedUnfairLock(initialState: fetchResult)
-            self.storage = storage
-            self.continuation = continuation
-        }
-
-        func photoLibraryDidChange(_ changeInstance: PHChange) {
-            let change = latestFetchResult.withLock { fetchResult -> PhotoSourceChange<String>? in
-                guard let details = changeInstance.changeDetails(for: fetchResult) else {
-                    return nil
-                }
-                fetchResult = details.fetchResultAfterChanges
-                let updatedSource = PhotosPhotoSource(
-                    fetchResult: fetchResult,
-                    imageManager: storage.imageManager
-                )
-                guard details.hasIncrementalChanges else {
-                    return PhotoSourceChange(updatedSource: updatedSource, requiresFullReload: true)
-                }
-                let removedIDs = Set(details.removedObjects.map(\.localIdentifier))
-                let invalidatedIDs = Set(
-                    details.changedObjects.lazy
-                        .filter { changeInstance.changeDetails(for: $0)?.assetContentChanged == true }
-                        .map(\.localIdentifier)
-                )
-                return PhotoSourceChange(
-                    updatedSource: updatedSource,
-                    removedIDs: removedIDs,
-                    invalidatedIDs: invalidatedIDs
-                )
-            }
-            if let change {
-                continuation.yield(change)
-            }
-        }
+    private final class ChangeForwarder: NSObject, PHPhotoLibraryChangeObserver, Sendable {
+        private let continuation: AsyncStream<PHChange>.Continuation
+        init(continuation: AsyncStream<PHChange>.Continuation) { self.continuation = continuation }
+        func photoLibraryDidChange(_ changeInstance: PHChange) { continuation.yield(changeInstance) }
     }
 
     func makeChangeStream() -> AsyncStream<PhotoSourceChange<String>> {
-        let (stream, continuation) = AsyncStream<PhotoSourceChange<String>>.makeStream()
-        if let fetchResult = storage.fetchResult {
-            let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-            guard status == .authorized || status == .limited else {
-                continuation.finish()
-                return stream
-            }
-            let observer = LibraryChangeObserver(
-                fetchResult: fetchResult,
-                storage: storage,
-                continuation: continuation
-            )
-            PHPhotoLibrary.shared().register(observer)
-            continuation.onTermination = { _ in
-                PHPhotoLibrary.shared().unregisterChangeObserver(observer)
-            }
-            return stream
-        }
-
-        guard storage.requestsAuthorizationIfNeeded else {
-            continuation.finish()
-            return stream
-        }
-
-        let state = OSAllocatedUnfairLock(initialState: AuthorizationStreamState())
         let storage = self.storage
-        let authTask = Task {
-            let granted = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-            guard !Task.isCancelled, granted == .authorized || granted == .limited else {
-                continuation.finish()
-                return
-            }
-            let fetched = Self.fetchDefaultLibraryAssets()
-            guard !state.withLock({ $0.isTerminated }) else { return }
-            let observer = LibraryChangeObserver(
-                fetchResult: fetched,
-                storage: storage,
-                continuation: continuation
-            )
-            PHPhotoLibrary.shared().register(observer)
-            let shouldUnregister = state.withLock { state -> Bool in
-                if state.isTerminated {
-                    return true
+        return AsyncStream { continuation in
+            let task = Task {
+                if storage.fetchResult == nil {
+                    guard storage.requestsAuthorizationIfNeeded else {
+                        continuation.finish()
+                        return
+                    }
+                    let granted = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                    guard !Task.isCancelled, granted == .authorized || granted == .limited else {
+                        continuation.finish()
+                        return
+                    }
+                } else {
+                    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                    guard !Task.isCancelled, status == .authorized || status == .limited else {
+                        continuation.finish()
+                        return
+                    }
                 }
-                state.observer = observer
-                return false
-            }
-            if shouldUnregister {
-                PHPhotoLibrary.shared().unregisterChangeObserver(observer)
-                return
-            }
-            continuation.yield(
-                PhotoSourceChange(
-                    updatedSource: PhotosPhotoSource(
-                        fetchResult: fetched,
+
+                let (rawChanges, rawContinuation) = AsyncStream<PHChange>.makeStream()
+                let forwarder = ChangeForwarder(continuation: rawContinuation)
+                PHPhotoLibrary.shared().register(forwarder)
+                defer { PHPhotoLibrary.shared().unregisterChangeObserver(forwarder) }
+
+                var fetchResult: PHFetchResult<PHAsset>
+                if let existing = storage.fetchResult {
+                    fetchResult = existing
+                } else {
+                    let fetched = Self.fetchDefaultLibraryAssets()
+                    fetchResult = fetched
+                    continuation.yield(
+                        PhotoSourceChange(
+                            updatedSource: PhotosPhotoSource(
+                                fetchResult: fetched,
+                                imageManager: storage.imageManager
+                            ),
+                            requiresFullReload: true
+                        )
+                    )
+                }
+
+                for await changeInstance in rawChanges {
+                    guard let details = changeInstance.changeDetails(for: fetchResult) else {
+                        continue
+                    }
+                    fetchResult = details.fetchResultAfterChanges
+                    let updatedSource = PhotosPhotoSource(
+                        fetchResult: fetchResult,
                         imageManager: storage.imageManager
-                    ),
-                    requiresFullReload: true
-                )
-            )
-        }
-        continuation.onTermination = { _ in
-            authTask.cancel()
-            let observer = state.withLock { state -> LibraryChangeObserver? in
-                state.isTerminated = true
-                let current = state.observer
-                state.observer = nil
-                return current
+                    )
+                    if details.hasIncrementalChanges {
+                        let removedIDs = Set(details.removedObjects.map(\.localIdentifier))
+                        let invalidatedIDs = Set(
+                            details.changedObjects.lazy
+                                .filter { changeInstance.changeDetails(for: $0)?.assetContentChanged == true }
+                                .map(\.localIdentifier)
+                        )
+                        continuation.yield(
+                            PhotoSourceChange(
+                                updatedSource: updatedSource,
+                                removedIDs: removedIDs,
+                                invalidatedIDs: invalidatedIDs
+                            )
+                        )
+                    } else {
+                        continuation.yield(
+                            PhotoSourceChange(
+                                updatedSource: updatedSource,
+                                requiresFullReload: true
+                            )
+                        )
+                    }
+                }
             }
-            if let observer {
-                PHPhotoLibrary.shared().unregisterChangeObserver(observer)
+            continuation.onTermination = { _ in
+                task.cancel()
             }
         }
-        return stream
     }
 }

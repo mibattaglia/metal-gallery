@@ -246,6 +246,19 @@ struct MetalGalleryCoreTests {
         }
         #expect(yieldedChanges == 0)
 
+        let fetchedSource = PhotosPhotoSource(fetchResult: emptyFetchResult)
+        let streamTask = Task {
+            var count = 0
+            for await _ in fetchedSource.makeChangeStream() {
+                count += 1
+            }
+            return count
+        }
+        if status == .authorized || status == .limited {
+            streamTask.cancel()
+        }
+        #expect(await streamTask.value == 0)
+
         let existential: any PhotoSource<String> = .photos(emptyFetchResult)
         #expect(await existential.loadThumbnail(at: -1, pixelSize: 196) == nil)
         #expect(await existential.loadThumbnail(at: 0, pixelSize: 196) == nil)
