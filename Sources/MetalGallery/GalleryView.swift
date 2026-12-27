@@ -1,6 +1,7 @@
 #if canImport(UIKit)
     import Metal
     import MetalKit
+    import Photos
     import UIKit
 
     public final class GalleryView<ID: Hashable & Sendable>: UIView {
@@ -383,6 +384,19 @@
 
         @objc private func handleForegroundNotification() {
             refreshViewport()
+        }
+    }
+
+    extension GalleryView where ID == String {
+        public convenience init(frame: CGRect = .zero) {
+            self.init(source: .photos(), frame: frame)
+        }
+
+        public convenience init(
+            _ fetchResult: PHFetchResult<PHAsset>,
+            frame: CGRect = .zero
+        ) {
+            self.init(source: .photos(fetchResult), frame: frame)
         }
     }
 #endif

@@ -5,8 +5,13 @@ import UIKit
 final class UIKitGridDemoController: UIViewController {
     private let gridView: GalleryView<String>
 
-    init(source: any PhotoSource<String>) {
-        self.gridView = GalleryView(source: source)
+    init(source: (any PhotoSource<String>)? = nil) {
+        self.gridView =
+            if let source {
+                GalleryView(source: source)
+            } else {
+                GalleryView()
+            }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -33,7 +38,7 @@ final class UIKitGridDemoController: UIViewController {
 }
 
 struct UIKitGridDemoView: UIViewControllerRepresentable {
-    let source: any PhotoSource<String>
+    let source: (any PhotoSource<String>)?
     let isMultiSelectEnabled: Bool
     @Binding var selectedIDs: Set<String>
     let onTap: (Int, String) -> Void

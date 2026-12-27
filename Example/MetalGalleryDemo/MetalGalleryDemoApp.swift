@@ -1,5 +1,4 @@
 import MetalGallery
-import Photos
 import SwiftUI
 
 @main
@@ -19,7 +18,6 @@ private struct MetalGalleryDemoRootView: View {
 
     private let syntheticSource = SyntheticPhotoSource()
     @State private var sourceMode: SourceMode = .synthetic
-    @State private var librarySource: PhotosPhotoSource?
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
     @State private var statusMessage = "10,000 synthetic tiles"
@@ -35,12 +33,12 @@ private struct MetalGalleryDemoRootView: View {
 
             demoChrome(title: "UIKit Grid") {
                 UIKitGridDemoView(
-                    source: activeUIKitSource,
+                    source: sourceMode == .library ? nil : syntheticSource,
                     isMultiSelectEnabled: isSelecting,
                     selectedIDs: $selectedIDs,
                     onTap: recordTap
                 )
-                .id("\(sourceMode.rawValue)-\(librarySource != nil)")
+                .id(sourceMode)
             }
             .tabItem {
                 Label("UIKit", systemImage: "uiwindow.split.2x1")
@@ -52,29 +50,23 @@ private struct MetalGalleryDemoRootView: View {
             case .synthetic:
                 statusMessage = "10,000 synthetic tiles"
             case .library:
-                Task { await loadPhotoLibrary() }
+                statusMessage = "Photo Library"
             }
         }
     }
 
     @ViewBuilder
     private var swiftUIGrid: some View {
-        if sourceMode == .library, let librarySource {
-            Gallery(source: librarySource)
+        switch sourceMode {
+        case .library:
+            Gallery()
                 .photoSelection($selectedIDs)
                 .onPhotoTap(recordTap)
-        } else {
+        case .synthetic:
             Gallery(source: syntheticSource)
                 .photoSelection($selectedIDs)
                 .onPhotoTap(recordTap)
         }
-    }
-
-    private var activeUIKitSource: any PhotoSource<String> {
-        if sourceMode == .library, let librarySource {
-            return librarySource
-        }
-        return syntheticSource
     }
 
     private func demoChrome<Content: View>(
@@ -133,19 +125,5 @@ private struct MetalGalleryDemoRootView: View {
 
     private func recordTap(index: Int, id: String) {
         statusMessage = "Tapped #\(index) (\(id))"
-    }
-
-    private func loadPhotoLibrary() async {
-        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        guard status == .authorized || status == .limited else {
-            sourceMode = .synthetic
-            statusMessage = "Photo Library access denied"
-            return
-        }
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let fetchResult = PHAsset.fetchAssets(with: .image, options: options)
-        librarySource = .photos(fetchResult)
-        statusMessage = "Photo Library (\(fetchResult.count) photos)"
     }
 }
