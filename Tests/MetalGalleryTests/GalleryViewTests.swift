@@ -3,7 +3,7 @@
     import Testing
     import UIKit
 
-    @testable import Tintype
+    @testable import MetalGallery
 
     private struct ObservingStubPhotoSource: ObservingPhotoSource {
         private static let thumbnail: CGImage? = UIGraphicsImageRenderer(
@@ -22,9 +22,9 @@
         func makeChangeStream() -> AsyncStream<PhotoSourceChange<String>> { stream }
     }
 
-    @Suite("Tintype UIKit Grid View")
+    @Suite("MetalGallery UIKit Gallery View")
     @MainActor
-    struct TintypeGridViewTests {
+    struct GalleryViewTests {
         private struct StubPhotoSource: PhotoSource {
             private static let thumbnail: CGImage? = UIGraphicsImageRenderer(
                 size: CGSize(width: 2, height: 2)
@@ -40,7 +40,7 @@
 
         @Test("Layout computes 4-column contentSize and resolves viewport taps across scroll and insets")
         func layoutAndTapHitTesting() {
-            let view = TintypeGridView(
+            let view = GalleryView(
                 source: StubPhotoSource(count: 10),
                 frame: CGRect(x: 0, y: 0, width: 400, height: 250)
             )
@@ -70,7 +70,7 @@
 
         @Test("Multi-select toggles on tap and sweeps/reverts selection during horizontal drag")
         func multiSelectTapAndDragSweep() {
-            let view = TintypeGridView(
+            let view = GalleryView(
                 source: StubPhotoSource(count: 10),
                 frame: CGRect(x: 0, y: 0, width: 400, height: 250)
             )
@@ -98,7 +98,7 @@
 
         @Test("Edge auto-scroll during drag-select extends sweep downward and reverts upward")
         func dragSelectEdgeAutoScroll() {
-            let view = TintypeGridView(
+            let view = GalleryView(
                 source: StubPhotoSource(count: 40),
                 frame: CGRect(x: 0, y: 0, width: 400, height: 250)
             )
@@ -145,7 +145,7 @@
 
         @Test("Memory warning notification purges resident texture slices")
         func memoryWarningPurgesCachedSlices() async throws {
-            let view = TintypeGridView(source: StubPhotoSource(count: 4))
+            let view = GalleryView(source: StubPhotoSource(count: 4))
             let coordinator = try #require(view.coordinator)
             let previousOnNeedsDisplay = coordinator.onNeedsDisplay
 
@@ -176,7 +176,7 @@
         func observingPhotoSourceReconcilesSelectionAndScrollOffset() async throws {
             let (stream, changeContinuation) = AsyncStream<PhotoSourceChange<String>>.makeStream()
             let initialIDs = (0..<40).map { "photo-\($0)" }
-            let view = TintypeGridView(
+            let view = GalleryView(
                 source: ObservingStubPhotoSource(ids: initialIDs, stream: stream),
                 frame: CGRect(x: 0, y: 0, width: 400, height: 250)
             )
