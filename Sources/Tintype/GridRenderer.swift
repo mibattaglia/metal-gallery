@@ -44,7 +44,7 @@ final class GridRenderer {
 
     init(
         device: any MTLDevice,
-        sliceCapacity: Int = TextureSliceCache.defaultCapacity,
+        sliceCapacity: Int = TextureSliceCache<Int>.defaultCapacity,
         colorPixelFormat: MTLPixelFormat = .bgra8Unorm
     ) throws {
         precondition(

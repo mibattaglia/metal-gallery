@@ -30,7 +30,7 @@
         let scrollView = UIScrollView()
         private(set) var coordinator: GridTextureCoordinator<ID>?
 
-        private let source: any PhotoSource<ID>
+        private var source: any PhotoSource<ID>
         private let interactionDelegate = GridInteractionDelegate()
         private let dragPanGesture = UIPanGestureRecognizer()
         private var metalView: MTKView?
@@ -58,6 +58,9 @@
 
                 let textureCoordinator = GridTextureCoordinator(source: source, renderer: gridRenderer)
                 textureCoordinator.onNeedsDisplay = { [weak mtkView] in mtkView?.setNeedsDisplay() }
+                textureCoordinator.onSourceChange = { [weak self] change in
+                    self?.handleSourceChange(change)
+                }
                 self.metalView = mtkView
                 self.renderer = gridRenderer
                 self.coordinator = textureCoordinator
@@ -276,6 +279,43 @@
             )
         }
 
+        private func handleSourceChange(_ change: PhotoSourceChange<ID>) {
+            source = change.updatedSource
+            endDragSelect()
+
+            if !selectedIDs.isEmpty {
+                var updatedSelection = selectedIDs
+                if change.requiresFullReload {
+                    var validIDs = Set<ID>(minimumCapacity: source.count)
+                    for index in 0..<source.count {
+                        validIDs.insert(source.id(at: index))
+                    }
+                    updatedSelection.formIntersection(validIDs)
+                } else if !change.removedIDs.isEmpty {
+                    updatedSelection.subtract(change.removedIDs)
+                }
+                if updatedSelection != selectedIDs {
+                    selectedIDs = updatedSelection
+                    onSelectionChange?(updatedSelection)
+                }
+            }
+
+            let targetSize = CGSize(width: bounds.width, height: currentLayout().contentHeight)
+            if scrollView.contentSize != targetSize {
+                scrollView.contentSize = targetSize
+            }
+            let minOffsetY = -scrollView.adjustedContentInset.top
+            let maxOffsetY = max(
+                minOffsetY,
+                targetSize.height - bounds.height + scrollView.adjustedContentInset.bottom
+            )
+            let clampedOffsetY = min(max(scrollView.contentOffset.y, minOffsetY), maxOffsetY)
+            if scrollView.contentOffset.y != clampedOffsetY {
+                scrollView.contentOffset.y = clampedOffsetY
+            }
+            refreshViewport()
+        }
+
         private func refreshViewport() {
             let targetSize = CGSize(width: bounds.width, height: currentLayout().contentHeight)
             if scrollView.contentSize != targetSize {
@@ -299,7 +339,7 @@
             renderer.render(
                 layout: currentLayout(),
                 viewportSize: bounds.size,
-                sliceForItem: { coordinator.slice(for: $0) },
+                sliceForItem: { coordinator.slice(forItemAt: $0) },
                 isItemSelected: { index in
                     !currentSelectedIDs.isEmpty && index < currentSource.count
                         && currentSelectedIDs.contains(currentSource.id(at: index))

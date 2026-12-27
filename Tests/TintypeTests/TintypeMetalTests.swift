@@ -1,6 +1,7 @@
 import CoreGraphics
 import Metal
 import Testing
+import os
 
 @testable import Tintype
 
@@ -12,6 +13,26 @@ struct TintypeMetalTests {
         func id(at index: Int) -> Int { index }
         func loadThumbnail(at index: Int, pixelSize: Int) async -> CGImage? {
             images.indices.contains(index) ? images[index] : nil
+        }
+    }
+
+    private struct TestObservingPhotoSource: ObservingPhotoSource {
+        let items: [(id: String, image: CGImage)]
+        let loadCounts: OSAllocatedUnfairLock<[String: Int]>
+        let stream: AsyncStream<PhotoSourceChange<String>>
+
+        var count: Int { items.count }
+        func id(at index: Int) -> String { items[index].id }
+
+        func loadThumbnail(at index: Int, pixelSize: Int) async -> CGImage? {
+            guard items.indices.contains(index) else { return nil }
+            let item = items[index]
+            loadCounts.withLock { $0[item.id, default: 0] += 1 }
+            return item.image
+        }
+
+        func makeChangeStream() -> AsyncStream<PhotoSourceChange<String>> {
+            stream
         }
     }
 
@@ -42,33 +63,56 @@ struct TintypeMetalTests {
         return try #require(context.makeImage())
     }
 
-    @Test("TextureSliceCache allocates slices, promotes LRU on markUsed, skips protected items, and resets")
-    func textureSliceCacheLRUAndProtection() {
-        #expect(TextureSliceCache().capacity == 256)
+    private static func solidImage(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) throws -> CGImage {
+        try makeImage { ctx in
+            ctx.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+    }
 
-        var cache = TextureSliceCache(capacity: 4)
+    @Test("TextureSliceCache keys by ID, promotes LRU, protects visible IDs, reclaims removed slices, and resets")
+    func textureSliceCacheLRUAndProtection() {
+        #expect(TextureSliceCache<String>().capacity == 256)
+
+        var cache = TextureSliceCache<String>(capacity: 4)
+        let initialProtected: Set<String> = ["id-0", "id-1", "id-2", "id-3"]
         for item in 0..<4 {
-            #expect(cache.acquireSlice(for: item, protectedIndices: 0..<4) == item)
+            #expect(cache.acquireSlice(for: "id-\(item)", protectedIDs: initialProtected) == item)
         }
 
-        #expect(cache.slice(for: 0) == 0)
-        #expect(cache.slice(for: 99) == nil)
-        cache.markUsed(itemIndex: 99)
-        cache.markUsed(itemIndex: 0)
-        #expect(cache.acquireSlice(for: 1, protectedIndices: 0..<4) == 1)
+        #expect(cache.slice(for: "id-0") == 0)
+        #expect(cache.slice(for: "missing") == nil)
+        cache.markUsed("missing")
+        cache.markUsed("id-0")
+        #expect(cache.acquireSlice(for: "id-1", protectedIDs: initialProtected) == 1)
 
-        // LRU order is [2, 3, 0, 1]; protecting 2..<4 skips 2 and 3 to evict 0 (reusing slice 0).
-        #expect(cache.acquireSlice(for: 10, protectedIndices: 2..<4) == 0)
-        #expect(cache.slice(for: 0) == nil)
-        #expect(cache.slice(for: 10) == 0)
+        // LRU order is ["id-2", "id-3", "id-0", "id-1"]; protecting ["id-2", "id-3"] evicts "id-0" (slice 0).
+        #expect(cache.acquireSlice(for: "id-10", protectedIDs: ["id-2", "id-3"]) == 0)
+        #expect(cache.slice(for: "id-0") == nil)
+        #expect(cache.slice(for: "id-10") == 0)
 
-        #expect(!cache.hasAvailableSlice(protectedIndices: 1..<11))
-        #expect(cache.acquireSlice(for: 20, protectedIndices: 1..<11) == nil)
-        #expect(cache.acquireSlice(for: 3, protectedIndices: 1..<11) == 3)
+        let allResident: Set<String> = ["id-1", "id-2", "id-3", "id-10"]
+        #expect(!cache.hasAvailableSlice(protectedIDs: allResident))
+        #expect(cache.acquireSlice(for: "id-20", protectedIDs: allResident) == nil)
+        #expect(cache.acquireSlice(for: "id-3", protectedIDs: allResident) == 3)
+
+        // Removing an ID recycles its GPU slice slot immediately on the next acquireSlice.
+        cache.removeSlice(for: "missing")
+        #expect(!cache.hasAvailableSlice(protectedIDs: allResident))
+        cache.removeSlice(for: "id-2")
+        #expect(cache.slice(for: "id-2") == nil)
+        let survivingProtected: Set<String> = ["id-1", "id-3", "id-10"]
+        #expect(cache.hasAvailableSlice(protectedIDs: survivingProtected))
+        #expect(cache.acquireSlice(for: "id-99", protectedIDs: survivingProtected) == 2)
 
         cache.reset()
-        #expect(cache.slice(for: 3) == nil)
-        #expect(cache.acquireSlice(for: 50, protectedIndices: 0..<100) == 0)
+        #expect(cache.slice(for: "id-3") == nil)
+        #expect(cache.acquireSlice(for: "a") == 0)
+        #expect(cache.acquireSlice(for: "b") == 1)
+        cache.removeSlice(for: "a")
+        // Reuses reclaimed slice 0 before bumping nextFreeSlice to 2.
+        #expect(cache.acquireSlice(for: "c") == 0)
+        #expect(cache.acquireSlice(for: "d") == 2)
     }
 
     @Test("Metal pipeline renders placeholders, aspect-fill crops, selection/press states, and cache purge")
@@ -93,7 +137,6 @@ struct TintypeMetalTests {
             ctx.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
             ctx.fill(rect)
         }
-        let unit = CGRect(x: 0, y: 0, width: 64, height: 64)
         let landscape = try Self.makeImage(400, 200) {
             fill($0, CGRect(x: 0, y: 0, width: 400, height: 200), 1, 0, 1)
             fill($0, CGRect(x: 100, y: 0, width: 200, height: 200), 1, 1, 0)
@@ -104,12 +147,12 @@ struct TintypeMetalTests {
             fill($0, CGRect(x: 0, y: 200, width: 200, height: 100), 0, 1, 1)
         }
         let source = ImagePhotoSource(images: [
-            try Self.makeImage { fill($0, unit, 1, 0, 0) },
-            try Self.makeImage { fill($0, unit, 0, 1, 0) },
-            try Self.makeImage { fill($0, unit, 0, 0, 1) },
+            try Self.solidImage(1, 0, 0),
+            try Self.solidImage(0, 1, 0),
+            try Self.solidImage(0, 0, 1),
             landscape,
             portrait,
-            try Self.makeImage { fill($0, unit, 1, 1, 1) },
+            try Self.solidImage(1, 1, 1),
         ])
         let coordinator = GridTextureCoordinator(source: source, renderer: renderer)
         let layout = GridLayout(itemCount: source.count, columns: 4, viewportWidth: 400)
@@ -118,7 +161,7 @@ struct TintypeMetalTests {
             renderer.render(
                 layout: layout,
                 viewportSize: CGSize(width: 400, height: 200),
-                sliceForItem: { coordinator.slice(for: $0) },
+                sliceForItem: { coordinator.slice(forItemAt: $0) },
                 isItemSelected: selected,
                 pressedItemIndex: pressed,
                 clearColor: clearColor,
@@ -144,7 +187,7 @@ struct TintypeMetalTests {
             var resumed = false
             coordinator.onNeedsDisplay = { [weak coordinator] in
                 guard !resumed, let coordinator else { return }
-                if (0..<source.count).allSatisfy({ coordinator.slice(for: $0) != nil }) {
+                if (0..<source.count).allSatisfy({ coordinator.slice(forItemAt: $0) != nil }) {
                     resumed = true
                     coordinator.onNeedsDisplay = nil
                     continuation.resume()
@@ -172,8 +215,131 @@ struct TintypeMetalTests {
         #expect(isNear(77, 74, 255, 255, 255, tol: 5))
 
         coordinator.purgeCache()
-        #expect(coordinator.slice(for: 0) == nil)
+        #expect(coordinator.slice(forItemAt: 0) == nil)
         _ = draw({ _ in false }, nil)
         #expect(isNear(50, 50, 41, 41, 46))
+    }
+
+    @Test("ObservingPhotoSource incremental change preserves surviving GPU slices and reloads invalidated tiles")
+    @MainActor
+    func observingPhotoSourceIncrementalSlicePreservationAndInvalidation() async throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let renderer = try GridRenderer(device: device, sliceCapacity: 4)
+
+        let targetDescriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: 400,
+            height: 100,
+            mipmapped: false
+        )
+        targetDescriptor.storageMode = .shared
+        targetDescriptor.usage = [.renderTarget]
+        let target = try #require(device.makeTexture(descriptor: targetDescriptor))
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+
+        let red = try Self.solidImage(1, 0, 0)
+        let green = try Self.solidImage(0, 1, 0)
+        let blue = try Self.solidImage(0, 0, 1)
+        let yellow = try Self.solidImage(1, 1, 0)
+        let magenta = try Self.solidImage(1, 0, 1)
+        let cyan = try Self.solidImage(0, 1, 1)
+
+        let loadCounts = OSAllocatedUnfairLock(initialState: [String: Int]())
+        let (stream, changeContinuation) = AsyncStream<PhotoSourceChange<String>>.makeStream()
+        let initialSource = TestObservingPhotoSource(
+            items: [("a", red), ("b", green), ("c", blue), ("d", yellow)],
+            loadCounts: loadCounts,
+            stream: stream
+        )
+
+        let coordinator = GridTextureCoordinator(source: initialSource, renderer: renderer)
+        let initialLayout = GridLayout(itemCount: initialSource.count, columns: 4, viewportWidth: 400)
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            coordinator.onNeedsDisplay = { [weak coordinator] in
+                guard !resumed, let coordinator else { return }
+                if ["a", "b", "c", "d"].allSatisfy({ coordinator.slice(for: $0) != nil }) {
+                    resumed = true
+                    coordinator.onNeedsDisplay = nil
+                    continuation.resume()
+                }
+            }
+            coordinator.updateViewport(layout: initialLayout, viewportHeight: 100)
+        }
+
+        let originalSliceB = try #require(coordinator.slice(for: "b"))
+        let originalSliceD = try #require(coordinator.slice(for: "d"))
+
+        func isNear(_ x: Int, _ y: Int, _ r: Int, _ g: Int, _ b: Int, tol: Int = 3) -> Bool {
+            let p = Self.readPixel(target, x, y)
+            return abs(Int(p[0]) - r) <= tol && abs(Int(p[1]) - g) <= tol
+                && abs(Int(p[2]) - b) <= tol && p[3] == 255
+        }
+
+        _ = renderer.render(
+            layout: initialLayout,
+            viewportSize: CGSize(width: 400, height: 100),
+            sliceForItem: { coordinator.slice(forItemAt: $0) },
+            into: pass,
+            waitUntilCompleted: true
+        )
+        #expect(isNear(50, 50, 255, 0, 0))
+        #expect(isNear(150, 50, 0, 255, 0))
+        #expect(isNear(250, 50, 0, 0, 255))
+        #expect(isNear(350, 50, 255, 255, 0))
+
+        // Delete "a", shift "b"/"c"/"d" to indices 0..2, invalidate "c" (blue -> magenta), and append "e" (cyan).
+        let updatedSource = TestObservingPhotoSource(
+            items: [("b", green), ("c", magenta), ("d", yellow), ("e", cyan)],
+            loadCounts: loadCounts,
+            stream: stream
+        )
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            coordinator.onNeedsDisplay = { [weak coordinator] in
+                guard !resumed, let coordinator else { return }
+                if coordinator.source.count == 4,
+                    coordinator.source.id(at: 0) == "b",
+                    ["b", "c", "d", "e"].allSatisfy({ coordinator.slice(for: $0) != nil })
+                {
+                    resumed = true
+                    coordinator.onNeedsDisplay = nil
+                    continuation.resume()
+                }
+            }
+            changeContinuation.yield(
+                PhotoSourceChange(
+                    updatedSource: updatedSource,
+                    removedIDs: ["a"],
+                    invalidatedIDs: ["c"]
+                )
+            )
+        }
+        changeContinuation.finish()
+
+        #expect(coordinator.slice(for: "a") == nil)
+        #expect(coordinator.slice(for: "b") == originalSliceB)
+        #expect(coordinator.slice(for: "d") == originalSliceD)
+
+        let counts = loadCounts.withLock { $0 }
+        #expect(counts["b"] == 1)
+        #expect(counts["d"] == 1)
+        #expect(counts["c"] == 2)
+        #expect(counts["e"] == 1)
+
+        let updatedLayout = GridLayout(itemCount: coordinator.source.count, columns: 4, viewportWidth: 400)
+        _ = renderer.render(
+            layout: updatedLayout,
+            viewportSize: CGSize(width: 400, height: 100),
+            sliceForItem: { coordinator.slice(forItemAt: $0) },
+            into: pass,
+            waitUntilCompleted: true
+        )
+        #expect(isNear(50, 50, 0, 255, 0))
+        #expect(isNear(150, 50, 255, 0, 255))
+        #expect(isNear(250, 50, 255, 255, 0))
+        #expect(isNear(350, 50, 0, 255, 255))
     }
 }
