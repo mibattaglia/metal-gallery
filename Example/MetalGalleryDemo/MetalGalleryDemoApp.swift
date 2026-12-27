@@ -1,17 +1,17 @@
+import MetalGallery
 import Photos
 import SwiftUI
-import Tintype
 
 @main
-struct TintypeDemoApp: App {
+struct MetalGalleryDemoApp: App {
     var body: some Scene {
         WindowGroup {
-            TintypeDemoRootView()
+            MetalGalleryDemoRootView()
         }
     }
 }
 
-private struct TintypeDemoRootView: View {
+private struct MetalGalleryDemoRootView: View {
     private enum SourceMode: String, CaseIterable {
         case synthetic = "10k Synthetic"
         case library = "Photo Library"
@@ -60,11 +60,11 @@ private struct TintypeDemoRootView: View {
     @ViewBuilder
     private var swiftUIGrid: some View {
         if sourceMode == .library, let librarySource {
-            TintypeGrid(source: librarySource)
+            Gallery(source: librarySource)
                 .photoSelection($selectedIDs)
                 .onPhotoTap(recordTap)
         } else {
-            TintypeGrid(source: syntheticSource)
+            Gallery(source: syntheticSource)
                 .photoSelection($selectedIDs)
                 .onPhotoTap(recordTap)
         }
@@ -83,7 +83,7 @@ private struct TintypeDemoRootView: View {
     ) -> some View {
         NavigationStack {
             content()
-                .tintypeMultiSelect(isSelecting)
+                .galleryMultiSelect(isSelecting)
                 .safeAreaInset(edge: .bottom) { statusBanner }
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)

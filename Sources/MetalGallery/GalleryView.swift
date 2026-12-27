@@ -3,7 +3,7 @@
     import MetalKit
     import UIKit
 
-    public final class TintypeGridView<ID: Hashable & Sendable>: UIView {
+    public final class GalleryView<ID: Hashable & Sendable>: UIView {
         private static var autoScrollEdgeZoneHeight: CGFloat { 56 }
         private static var maxAutoScrollSpeed: CGFloat { 720 }
 

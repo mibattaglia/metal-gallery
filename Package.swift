@@ -8,28 +8,28 @@ let swiftSettings: [SwiftSetting] = [
 ]
 
 let package = Package(
-    name: "Tintype",
+    name: "MetalGallery",
     platforms: [
         .iOS(.v17),
         .macOS(.v14),
     ],
     products: [
         .library(
-            name: "Tintype",
-            targets: ["Tintype"]
+            name: "MetalGallery",
+            targets: ["MetalGallery"]
         )
     ],
     targets: [
         .target(
-            name: "Tintype",
+            name: "MetalGallery",
             resources: [
                 .process("GridShaders.metal")
             ],
             swiftSettings: swiftSettings
         ),
         .testTarget(
-            name: "TintypeTests",
-            dependencies: ["Tintype"],
+            name: "MetalGalleryTests",
+            dependencies: ["MetalGallery"],
             swiftSettings: swiftSettings
         ),
     ],

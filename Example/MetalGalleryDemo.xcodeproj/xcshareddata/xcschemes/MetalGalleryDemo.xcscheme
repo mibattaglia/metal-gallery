@@ -16,9 +16,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "AA0000000000000000000008"
-               BuildableName = "TintypeDemo.app"
-               BlueprintName = "TintypeDemo"
-               ReferencedContainer = "container:TintypeDemo.xcodeproj">
+               BuildableName = "MetalGalleryDemo.app"
+               BlueprintName = "MetalGalleryDemo"
+               ReferencedContainer = "container:MetalGalleryDemo.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -45,9 +45,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AA0000000000000000000008"
-            BuildableName = "TintypeDemo.app"
-            BlueprintName = "TintypeDemo"
-            ReferencedContainer = "container:TintypeDemo.xcodeproj">
+            BuildableName = "MetalGalleryDemo.app"
+            BlueprintName = "MetalGalleryDemo"
+            ReferencedContainer = "container:MetalGalleryDemo.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -62,9 +62,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AA0000000000000000000008"
-            BuildableName = "TintypeDemo.app"
-            BlueprintName = "TintypeDemo"
-            ReferencedContainer = "container:TintypeDemo.xcodeproj">
+            BuildableName = "MetalGalleryDemo.app"
+            BlueprintName = "MetalGalleryDemo"
+            ReferencedContainer = "container:MetalGalleryDemo.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

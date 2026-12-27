@@ -3,10 +3,10 @@ import Photos
 import Testing
 import os
 
-@testable import Tintype
+@testable import MetalGallery
 
-@Suite("Tintype Core Data Types")
-struct TintypeCoreTests {
+@Suite("MetalGallery Core Data Types")
+struct MetalGalleryCoreTests {
     private struct StringPhotoSource: PhotoSource {
         let count: Int
 

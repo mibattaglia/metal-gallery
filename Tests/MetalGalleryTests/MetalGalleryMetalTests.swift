@@ -3,10 +3,10 @@ import Metal
 import Testing
 import os
 
-@testable import Tintype
+@testable import MetalGallery
 
-@Suite("Tintype Metal Pipeline")
-struct TintypeMetalTests {
+@Suite("MetalGallery Metal Pipeline")
+struct MetalGalleryMetalTests {
     private struct ImagePhotoSource: PhotoSource {
         let images: [CGImage]
         var count: Int { images.count }

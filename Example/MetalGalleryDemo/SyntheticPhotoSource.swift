@@ -1,5 +1,5 @@
 import CoreGraphics
-import Tintype
+import MetalGallery
 
 struct SyntheticPhotoSource: PhotoSource {
     private static let palette: [(background: (CGFloat, CGFloat, CGFloat), accent: (CGFloat, CGFloat, CGFloat))] = [

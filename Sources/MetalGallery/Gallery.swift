@@ -2,8 +2,8 @@
     import SwiftUI
     import UIKit
 
-    public struct TintypeGrid<Source: PhotoSource>: UIViewRepresentable {
-        @Environment(\.isTintypeMultiSelectEnabled) private var isMultiSelectEnabled
+    public struct Gallery<Source: PhotoSource>: UIViewRepresentable {
+        @Environment(\.isGalleryMultiSelectEnabled) private var isMultiSelectEnabled
 
         private let source: Source
         private var tapAction: ((Int, Source.ID) -> Void)?
@@ -25,17 +25,17 @@
             return copy
         }
 
-        public func makeUIView(context: Context) -> TintypeGridView<Source.ID> {
-            let view = TintypeGridView(source: source)
+        public func makeUIView(context: Context) -> GalleryView<Source.ID> {
+            let view = GalleryView(source: source)
             configure(view)
             return view
         }
 
-        public func updateUIView(_ uiView: TintypeGridView<Source.ID>, context: Context) {
+        public func updateUIView(_ uiView: GalleryView<Source.ID>, context: Context) {
             configure(uiView)
         }
 
-        private func configure(_ uiView: TintypeGridView<Source.ID>) {
+        private func configure(_ uiView: GalleryView<Source.ID>) {
             uiView.isMultiSelectEnabled = isMultiSelectEnabled
             uiView.onTap = tapAction
             if let selection {

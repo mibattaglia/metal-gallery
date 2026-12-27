@@ -1,12 +1,12 @@
+import MetalGallery
 import SwiftUI
-import Tintype
 import UIKit
 
 final class UIKitGridDemoController: UIViewController {
-    private let gridView: TintypeGridView<String>
+    private let gridView: GalleryView<String>
 
     init(source: any PhotoSource<String>) {
-        self.gridView = TintypeGridView(source: source)
+        self.gridView = GalleryView(source: source)
         super.init(nibName: nil, bundle: nil)
     }
 
